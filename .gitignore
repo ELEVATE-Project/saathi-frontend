@@ -5,3 +5,4 @@ node_modules/
 CLAUDE.md
 build
 dist
+graphify-out/
