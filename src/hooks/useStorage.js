@@ -2,21 +2,7 @@ import { useMemo } from "react"
 import { getStorageSlice } from "services/storage_service"
 import { useUserDataLocalStore } from "store"
 import { STORE_NAME_CONSTANTS } from "store/constants"
-
-/**
- * Reads the access token directly from localStorage to avoid the
- * Zustand persist hydration race condition. When the store hasn't
- * rehydrated yet, the Zustand state returns null even though the
- * token is persisted — this fallback keeps us on localStorage.
- */
-const getPersistedAccessToken = () => {
-  try {
-    const stored = JSON.parse(localStorage.getItem("userData") || "{}")
-    return stored?.state?.access_token || null
-  } catch {
-    return null
-  }
-}
+import { getPersistedAccessToken } from "api/client/authHeaders"
 
 /**
  * Custom hook to access a storage slice
