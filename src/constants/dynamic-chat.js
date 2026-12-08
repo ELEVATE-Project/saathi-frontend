@@ -48,3 +48,18 @@ export const SOURCE_TYPE = {
  * Default source logos
  */
 export const DEFAULT_SOURCE_LOGO = "/assets/source_logo.svg"
+
+/**
+ * MIP tag on a chat in the sidebar.
+ * Keys are the backend's tag values (chatsession API `mip_tag`, and the live
+ * `extra_content.mip_indicator.tag`); the backend decides which MIP state shows which tag
+ * (saathi-backend chatbot/services/mip/indicator.py). Each gives its translation key and
+ * the CSS modifier of its colour (`.mip-tag--<modifier>` in shikshaChatStyle.css).
+ * A tag not listed here, or null (no MIP, or a closed one), shows no tag.
+ */
+export const MIP_TAG_DISPLAY = {
+  GENERATED: { labelKey: "mipTagGenerated", modifier: "generated" },
+  IN_PROGRESS: { labelKey: "mipTagInProgress", modifier: "in-progress" },
+  COMPLETED: { labelKey: "mipTagCompleted", modifier: "completed" },
+  STORY_GENERATED: { labelKey: "mipTagStoryGenerated", modifier: "story-generated" },
+}

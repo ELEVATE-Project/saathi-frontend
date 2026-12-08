@@ -44,6 +44,7 @@ import rehypeRaw from "rehype-raw"
 import remarkGfm from "remark-gfm"
 import Popup from "components/Popup"
 import Chip from "components/Chip"
+import SidebarSessionItem from "components/SidebarSessionItem"
 import ROUTES from "../../url"
 import Swal from "sweetalert2"
 import useCustomMediaQuery from "hooks/useCustomMediaQuery"
@@ -676,6 +677,19 @@ const DynamicVoiceChat = ({
         const targetTempId = streamedMsg?.id
         const targetSessionId = sessionId
 
+        // The chat's MIP tag in the sidebar (backend services/mip/indicator.py).
+        // Live socket messages only: reloaded history never applies it, so after a reload
+        // the chat-session list's mip_tag wins. Keyed on the payload's session, since
+        // this callback's sessionId can be stale.
+        const mipIndicator = message?.extra_content?.mip_indicator
+        if (mipIndicator?.session) {
+          setChatTitle(prev =>
+            prev.map(item =>
+              item.session === mipIndicator.session ? { ...item, mip_tag: mipIndicator.tag || null } : item
+            )
+          )
+        }
+
         // Commit the fully streamed bot message to chatHistory immediately, before
         // TTS runs. This decouples UI display from the audio pipeline entirely.
         // Guard against replay duplicates (iOS reconnect): skip if a bot message
@@ -1016,13 +1030,14 @@ const DynamicVoiceChat = ({
           localStorage.setItem("__session_titles", JSON.stringify(stored))
         } catch {}
       }
+      const now = new Date().toISOString()
       setChatTitle(prev => {
         const idx = prev.findIndex(item => item.session === sessionId)
         if (idx >= 0) {
-          const updated = userMsgCount === 1 ? { ...prev[idx], title: firstMsg } : prev[idx]
+          const updated = userMsgCount === 1 ? { ...prev[idx], title: firstMsg, updated_at: now } : { ...prev[idx], updated_at: now }
           return [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)]
         }
-        return [{ session: sessionId, title: firstMsg }, ...prev]
+        return [{ session: sessionId, title: firstMsg, mip_tag: null, updated_at: now }, ...prev]
       })
     }
     sendSocketMessage({
@@ -1845,7 +1860,7 @@ const DynamicVoiceChat = ({
       showChatTitle().then(() => {
         setChatTitle(prev => {
           if (prev.some(item => item.session === newSessionId)) return prev
-          return [{ session: newSessionId, title: null }, ...prev]
+          return [{ session: newSessionId, title: null, mip_tag: null, updated_at: new Date().toISOString() }, ...prev]
         })
       })
     }
@@ -2276,7 +2291,12 @@ const DynamicVoiceChat = ({
         if (sessionObj.title && localTitles[sessionObj.session]) {
           delete localTitles[sessionObj.session]
         }
-        return { session: sessionObj.session, title }
+        return {
+          session: sessionObj.session,
+          title,
+          mip_tag: sessionObj.mip_tag || null,
+          updated_at: sessionObj.updated_at || null,
+        }
       })
     try { localStorage.setItem("__session_titles", JSON.stringify(localTitles)) } catch {}
     return items
@@ -2394,14 +2414,12 @@ const DynamicVoiceChat = ({
                   }}
                 >
                   {chatTitle.map((item, index) => (
-                    <div
+                    <SidebarSessionItem
                       key={index}
-                      className={`chat-sidebar-session-item${item.session === sessionId ? " chat-sidebar-session-item--active" : ""}`}
-                      onClick={() => handleSessionSelect(item.session)}
-                      title={item.title || "Untitled chat"}
-                    >
-                      {item.title || "Untitled chat"}
-                    </div>
+                      item={item}
+                      isActive={item.session === sessionId}
+                      onSelect={handleSessionSelect}
+                    />
                   ))}
                   {isLoadingMoreSessions && (
                     <div style={{ textAlign: "center", padding: "8px 0" }}>
