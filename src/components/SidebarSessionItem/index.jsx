@@ -51,7 +51,8 @@ const SidebarSessionItem = ({ item, isActive, onSelect }) => {
         <span className="chat-sidebar-session-meta">
           {tagDisplay && (
             <span
-              className={`mip-tag mip-tag--${tagDisplay.modifier}`}
+              className="mip-tag"
+              style={{ color: tagDisplay.color, background: tagDisplay.background }}
               title={tagDescription}
               aria-label={tagDescription}
             >

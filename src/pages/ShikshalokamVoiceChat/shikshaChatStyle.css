@@ -1484,8 +1484,8 @@ html, body {
   color: #707070;
 }
 
-/* MIP tag. In Progress and Completed colours are from the design; Generated (light amber)
-   and Story Generated (light purple) follow the same pattern. Long translations end in "…". */
+/* MIP tag layout. Colours come from MIP_TAG_DISPLAY (constants/dynamic-chat.js).
+   Long translations end in "…". */
 .mip-tag {
   display: inline-block;
   min-width: 0;
@@ -1499,26 +1499,6 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.mip-tag--generated {
-  background: #fdf6e8;
-  color: #8a5a10;
-}
-
-.mip-tag--in-progress {
-  background: #f4f5fe;
-  color: #3a45ad;
-}
-
-.mip-tag--completed {
-  background: #f2f9f4;
-  color: #427b4e;
-}
-
-.mip-tag--story-generated {
-  background: #f6f0fc;
-  color: #572e91;
 }
 
 /* Mobile sidebar toggle button */
