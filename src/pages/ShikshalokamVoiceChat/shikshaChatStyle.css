@@ -1292,7 +1292,7 @@ html, body {
   display: flex;
   flex-direction: column;
   border-right: 1px solid #e5e7eb;
-  background: #f9f9fb;
+  background: #fff;
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -1301,38 +1301,38 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 10px 10px 12px;
-  border-bottom: 1px solid #e5e7eb;
-  gap: 6px;
+  padding: 14px 16px;
+  border-bottom: 1px solid #ecefee;
+  gap: 8px;
   flex-shrink: 0;
 }
 
 .chat-sidebar-title {
   font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  font-weight: 500;
+  letter-spacing: 0.15em;
   text-transform: uppercase;
-  color: #6b7280;
+  color: #41484b;
 }
 
 .chat-sidebar-new-btn {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 4px 8px;
+  padding: 5px 12px;
   font-size: 0.7rem;
   font-weight: 500;
-  color: #572e91;
+  color: #5425af;
   background: transparent;
-  border: 1px solid #572e91;
-  border-radius: 5px;
+  border: 1px solid #5425af;
+  border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
 
 .chat-sidebar-new-btn:hover {
-  background: #572e91;
+  background: #5425af;
   color: #fff;
 }
 
@@ -1377,10 +1377,9 @@ html, body {
 
 .chat-sidebar-recents-label {
   font-size: 0.65rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #9ca3af;
-  padding: 10px 12px 4px;
+  font-weight: 600;
+  color: #9a9a9a;
+  padding: 14px 16px 4px;
   margin: 0;
   flex-shrink: 0;
 }
@@ -1400,33 +1399,106 @@ html, body {
   border-radius: 2px;
 }
 
+/* One chat (design: saathi sidebar "Recents"): title on line 1; MIP tag + last-activity
+   date on line 2; a thin divider between chats; the open chat has a light lavender background. */
 .chat-sidebar-session-item {
-  padding: 8px 12px;
-  font-size: 0.75rem;
-  color: #374151;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 16px;
   cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border-radius: 5px;
-  margin: 1px 6px;
   transition: background 0.12s;
 }
 
-.chat-sidebar-session-item:hover {
-  background: #ede9f5;
-  color: #572e91;
+.chat-sidebar-session-item + .chat-sidebar-session-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  border-top: 1px solid #ebe9f1;
 }
 
-.chat-sidebar-session-item--active {
+@media (hover: hover) {
+  .chat-sidebar-session-item:hover {
+    background: #faf9fd;
+  }
+}
+
+/* The open chat: solid Saathi purple, white text, a rounded box inset from the edges (text
+   stays aligned with the other rows); the dividers next to it are hidden. */
+.chat-sidebar-session-item.chat-sidebar-session-item--active {
+  margin: 0 6px;
+  padding: 12px 10px;
+  border-radius: 5px;
   background: #572e91;
+}
+
+@media (hover: hover) {
+  .chat-sidebar-session-item.chat-sidebar-session-item--active:hover {
+    background: #4a2580;
+  }
+}
+
+.chat-sidebar-session-item--active::before,
+.chat-sidebar-session-item--active + .chat-sidebar-session-item::before {
+  display: none;
+}
+
+.chat-sidebar-session-item--active .chat-sidebar-session-title {
   color: #fff;
   font-weight: 500;
 }
 
-.chat-sidebar-session-item--active:hover {
-  background: #4a2580;
-  color: #fff;
+.chat-sidebar-session-item--active .chat-sidebar-session-date {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.chat-sidebar-session-title {
+  display: block;
+  min-width: 0;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: #34323a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-sidebar-session-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-sidebar-session-date {
+  margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: #707070;
+}
+
+/* MIP tag layout. Colours come from MIP_TAG_DISPLAY (constants/dynamic-chat.js).
+   Long translations end in "…". */
+.mip-tag {
+  display: inline-block;
+  min-width: 0;
+  max-width: 65%;
+  flex-shrink: 1;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Mobile sidebar toggle button */
@@ -1481,6 +1553,13 @@ html, body {
 
   .chat-sidebar--closed {
     transform: translateX(-100%);
+  }
+
+  /* Phones: the drawer takes most of the screen, as in the design */
+  .chat-sidebar {
+    width: 80vw;
+    min-width: 0;
+    max-width: 340px;
   }
 }
 

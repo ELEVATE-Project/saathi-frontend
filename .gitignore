@@ -5,3 +5,6 @@ node_modules/
 CLAUDE.md
 build
 dist
+.claude/
+.graphify/*
+graphify-out/*
