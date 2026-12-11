@@ -336,7 +336,8 @@ function ChatContainer() {
           finish()
           return
         }
-        const language = languageList.some(l => l.value === chat.language)
+        const alreadyOpen = useChatDataLocalStore.getState().sessionId === chat.session
+        const language = !alreadyOpen && languageList.some(l => l.value === chat.language)
           ? chat.language
           : useSiteDataSessionStore.getState().chatLanguage || DEFAULT_LANGUAGE
         const site = useSiteDataSessionStore.getState()
