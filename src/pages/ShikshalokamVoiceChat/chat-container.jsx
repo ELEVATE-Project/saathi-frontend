@@ -1,13 +1,14 @@
 import { API_ENDPOINTS } from "../../constants/urls"
 import { BiLoader } from "react-icons/bi"
-import { getFlowInfoApi } from "../../api/endpoints"
+import { getChatSessionApi, getFlowInfoApi } from "../../api/endpoints"
 import { getProfileApi, acceptTncApi } from "../../api/endpoints/user"
 import { getSessionDetails } from "../../services/api.service"
-import { languageList } from "./enum"
+import { DEFAULT_LANGUAGE, languageList } from "./enum"
 import { setLanguage } from "../../i18n"
 import { useChatStorage, useUserStorage } from "../../hooks/useStorage"
 import { useCallback, useEffect, useState } from "react"
-import { useNavigate } from "react-router-dom"
+import { buildDeepLinkPath, parseDeepLink } from "../../utils/deepLink"
+import { useNavigate, useParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { useSiteDataSessionStore } from "store"
@@ -80,6 +81,9 @@ function ChatContainer() {
   const [isTncAccepted, setIsTncAccepted] = useState(null)
   const [isProfileComplete, setIsProfileComplete] = useState(null)
   const [isTncLoading, setIsTncLoading] = useState(false)
+  const params = useParams()
+  const [deepLink] = useState(() => parseDeepLink(params))
+  const [deepLinkDone, setDeepLinkDone] = useState(!deepLink)
 
   const chatLanguage = useSiteDataSessionStore(state => state.chatLanguage)
   const ipFetched = useUserStorage()(state => state.ipFetched)
@@ -299,6 +303,71 @@ function ChatContainer() {
     }
   }, [profileId])
 
+  // The chat URL is always /common-chat/<sessionId> of the open chat: this also turns a bare
+  // /common-chat, an unknown or malformed id, a sidebar switch and a new chat into that form,
+  // so a refresh or a copied link opens the chat the user is looking at.
+  const storeSessionId = useChatDataLocalStore(state => state.sessionId)
+  useEffect(() => {
+    if (!deepLinkDone || !accessToken || !storeSessionId) return
+    if (storeSessionId !== params.sessionId) navigate(buildDeepLinkPath(storeSessionId), { replace: true })
+  }, [storeSessionId, deepLinkDone, accessToken, params.sessionId])
+
+  useEffect(() => {
+    if (!deepLink || deepLinkDone) return
+    if (!accessToken) {
+      navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
+      return
+    }
+    if (!profileId) return
+
+    let cancelled = false
+    const finish = () => {
+      if (cancelled) return
+      setDeepLinkDone(true)
+    }
+
+    ;(async () => {
+      try {
+        const profile = await validateSession()
+        if (!profile) return
+        const response = await getChatSessionApi({ sessionId: deepLink.sessionId, profile: profileId, flow: flowName })
+        const chat = (response?.data?.results || []).find(item => item.session === deepLink.sessionId)
+        if (!chat) {
+          finish()
+          return
+        }
+        const alreadyOpen = useChatDataLocalStore.getState().sessionId === chat.session
+        const language = !alreadyOpen && languageList.some(l => l.value === chat.language)
+          ? chat.language
+          : useSiteDataSessionStore.getState().chatLanguage || DEFAULT_LANGUAGE
+        const site = useSiteDataSessionStore.getState()
+        site.setChatLanguage(language)
+        site.setHasSelectedLanguage(true)
+        setLanguage(language)
+
+        const store = useChatDataLocalStore.getState()
+        store.setSessionId(chat.session)
+        store.setChatHistory([])
+        setChatHistory([])
+        store.setIntroMessage(null)
+        store.setStrandStep(null)
+        store.setIsOldChatOpen(true)
+        store.setIsNewChatOpen(false)
+        store.setShowHomepage(false)
+        finish()
+      } catch (error) {
+        console.error("[ChatContainer] deep link failed:", error)
+        if (error?.response?.status === 401) {
+          if (!cancelled) navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
+          return
+        }
+        finish()
+      }
+    })()
+
+    return () => { cancelled = true }
+  }, [accessToken, profileId, deepLink, deepLinkDone])
+
   useEffect(() => {
     const runSetup = async () => {
       try {
@@ -332,10 +401,11 @@ function ChatContainer() {
     }
 
     if (!flowInfo) return
+    if (!deepLinkDone) return
 
     setIpFetched(false)
     runSetup()
-  }, [accessToken, flowInfo])
+  }, [accessToken, flowInfo, deepLinkDone])
 
   return (
     <>
@@ -348,12 +418,12 @@ function ChatContainer() {
         />
       )}
       <div>
-        {accessToken && !isLoading && profileCheckDone && isTncAccepted === true && !showProfilePopup && <DynamicVoiceChat key="main" />}
+        {accessToken && !isLoading && profileCheckDone && isTncAccepted === true && !showProfilePopup && deepLinkDone && <DynamicVoiceChat key="main" />}
       </div>
       {showProfilePopup && (
         <ProfileChatPopup isOpen={showProfilePopup} onClose={handleProfilePopupClose} sessionId={profileSessionId} />
       )}
-      {!showProfilePopup && !showTnCPopup && (isLoading || !ipFetched || !profileCheckDone || isTncLoading) && (
+      {!showProfilePopup && !showTnCPopup && (isLoading || !ipFetched || !profileCheckDone || isTncLoading || !deepLinkDone) && (
         <div className="loader-load-spinner">
           <div className="div67">
             <BiLoader className="loader-rotate-loader loader-icon" />

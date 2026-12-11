@@ -46,6 +46,7 @@ import Popup from "components/Popup"
 import Chip from "components/Chip"
 import SidebarSessionItem from "components/SidebarSessionItem"
 import ROUTES from "../../url"
+import { buildDeepLinkPath } from "../../utils/deepLink"
 import Swal from "sweetalert2"
 import useCustomMediaQuery from "hooks/useCustomMediaQuery"
 import useSmartChatStorage from "hooks/useSmartChatStorage"
@@ -1835,7 +1836,7 @@ const DynamicVoiceChat = ({
       return
     }
     setSessionId(session.sessionid)
-
+    if (!isPopupMode) navigate(buildDeepLinkPath(session.sessionid), { replace: true })
 
     updateShowHomepage(true)
     setIsLoading(false)
