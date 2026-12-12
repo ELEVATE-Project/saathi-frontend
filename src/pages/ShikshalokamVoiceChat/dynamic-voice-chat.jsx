@@ -1254,14 +1254,17 @@ const DynamicVoiceChat = ({
   /**
    * One full history request for this chat: its messages as { sentence, chatHistory } items, sorted by
    * id, without the intro. Also keeps the check-in hint. With `requireList`, an answer without a
-   * message list throws instead of counting as an empty chat.
+   * message list throws instead of counting as an empty chat. Callers drop the items when another chat
+   * was opened meanwhile (the history in the store is the open chat's).
    */
   async function fetchChatFromServer(requireList = false) {
     const freshData = await getChatsFromDB(sessionId)
-    checkInHintRef.current = {
-      session: sessionId,
-      due: freshData?.[MIP_CHECK_IN_DUE_KEY] === true,
-      latestId: freshData?.[MIP_LATEST_MESSAGE_ID_KEY] ?? null,
+    if (sessionIdRef.current === sessionId) {
+      checkInHintRef.current = {
+        session: sessionId,
+        due: freshData?.[MIP_CHECK_IN_DUE_KEY] === true,
+        latestId: freshData?.[MIP_LATEST_MESSAGE_ID_KEY] ?? null,
+      }
     }
     if (requireList && !Array.isArray(freshData?.results)) throw new Error("The chat history answer has no message list")
     const sortedResult = quickSort(Array.isArray(freshData?.results) ? freshData.results : [], compareById)
@@ -1308,7 +1311,10 @@ const DynamicVoiceChat = ({
       }
 
       try {
+        const session = sessionId
         const chatItems = await fetchChatFromServer()
+        // Another chat was opened while this answer was on its way: the store now holds that chat.
+        if (sessionIdRef.current !== session) return
         const intro_message = introMessage
 
         // Collect all new sentences and chat history items
