@@ -1,23 +1,30 @@
 /**
- * Where a socket MIP check-in goes in the chat.
- * The backend saves the chat-open check-in before the leader's first message and echoes a message
- * only once saved, so the check-in goes above unechoed leader messages (received === false). The
- * composer is held until it arrives; this covers one that slips through (older backend, slow task)
- * and never merges it into a streaming reply.
+ * Helpers that decide where a MIP check-in message goes in the chat history.
+ *
+ * When a chat with a due check-in is opened, the backend sends the check-in over the WebSocket and
+ * saves it before anything the leader types. Each leader message is "echoed" back by the backend
+ * once saved; until then it has `received === false`. So the check-in belongs above any leader
+ * message not echoed yet. The page blocks typing until the check-in arrives; these helpers keep the
+ * order right if a message slips through (older backend, slow task), and never merge the check-in
+ * into a bot reply that is still streaming.
+ *
+ * Message ids (`updated_at`): a message from the server has its database row id. A message created
+ * in the browser (e.g. from a WebSocket frame) has a temporary id, Date.now(), until it is saved.
  */
 import { CHAT_SOURCE } from "../constants/dynamic-chat"
 
-// Client ids are Date.now() values; backend row ids are far below this.
+// Temporary browser ids (Date.now()) are above this; database row ids are far below it.
 export const CLIENT_ID_MIN = 1e12
 
-// Last messages checked for the same frame check-in (shown twice in one visit).
+// How many of the chat's last messages are checked for a check-in received twice on the WebSocket.
 const DUPLICATE_LOOKBACK = 3
 
 const everyMessage = () => true
 
+// True for a database row id, false for a temporary browser id.
 export const isDbId = id => Number.isInteger(id) && id > 0 && id < CLIENT_ID_MIN
 
-/** Newest backend row id in the chat (0 if none). */
+/** Highest database row id among this chat's messages (0 if none). */
 export function newestDbId(history, belongsToFlow = everyMessage) {
   return (Array.isArray(history) ? history : []).reduce(
     (max, msg) => (belongsToFlow(msg) && isDbId(msg?.updated_at) && msg.updated_at > max ? msg.updated_at : max),
@@ -25,6 +32,8 @@ export function newestDbId(history, belongsToFlow = everyMessage) {
   )
 }
 
+// Same check-in by content: bot message, same text, check-in type and MIPs. Only used for messages
+// with a temporary id, which have no row id to compare yet.
 const sameCheckIn = (a, b) =>
   a?.source === CHAT_SOURCE.BOT &&
   a?.msg === b?.msg &&
@@ -32,13 +41,17 @@ const sameCheckIn = (a, b) =>
   JSON.stringify(a?.extra_content?.mip_ids ?? []) === JSON.stringify(b?.extra_content?.mip_ids ?? [])
 
 /**
- * `history` with `checkIn` placed above this chat's trailing unechoed leader messages, else at the end.
- * `belongsToFlow` picks this chat's messages (the history holds other flows too).
- * Returns `history` itself if already shown:
- * - row id: any message of the chat has that id;
- * - frame (client id): the same check-in is in the last messages and came this visit (client id, or
- *   row id above `shownUpToId`, the newest row shown before the check-in wait).
- * An older same-text row is an earlier check-in, and different row ids are different check-ins.
+ * Returns a copy of `history` with `checkIn` added: above the leader messages at the end of the chat
+ * that are not echoed yet, otherwise at the very end.
+ * `belongsToFlow(msg)` says which messages belong to this chat (the history holds other flows too).
+ *
+ * Returns `history` itself (unchanged) when the check-in is already shown:
+ * - it has a row id: a message in the chat has the same id, wherever it is;
+ * - it has a temporary id (just came on the WebSocket): one of the last few messages is the same
+ *   check-in and arrived during this visit, i.e. it has a temporary id or a row id above
+ *   `shownUpToId` (the newest row id on screen before the page started waiting for the check-in).
+ * An older message with the same text is a previous check-in (e.g. last week's, not answered), so
+ * the new one is still added. Different row ids always mean different check-ins.
  */
 export function placeCheckIn(history, checkIn, belongsToFlow = everyMessage, shownUpToId = 0) {
   const list = Array.isArray(history) ? history : []
@@ -50,6 +63,7 @@ export function placeCheckIn(history, checkIn, belongsToFlow = everyMessage, sho
     if (chatMessages.slice(-DUPLICATE_LOOKBACK).some(msg => cameInThisVisit(msg) && sameCheckIn(msg, checkIn))) return list
   }
 
+  // Step back over this chat's leader messages at the end that are not echoed yet.
   let insertAt = list.length
   for (let i = list.length - 1; i >= 0; i--) {
     const msg = list[i]
@@ -65,29 +79,40 @@ export function placeCheckIn(history, checkIn, belongsToFlow = everyMessage, sho
 
 const isCheckIn = msg => !!msg?.extra_content?.check_in
 
-// Fields the leader edits on a shown message (MessageActionBar, FeedbackModal).
+// Fields the leader can change on a message already on screen (👍/👎 in MessageActionBar, FeedbackModal).
 const FEEDBACK_FIELDS = ["thumbs_up", "thumbs_down"]
 
 /**
- * History after reloading this chat from the server, or null to keep what is shown.
- * `before` = history at request time, `current` = now. This chat's messages (except `keepInChat`,
- * e.g. the intro) become `serverMessages`; other flows stay.
- * - Changed during the request, row id returned by the server: the same message edited (feedback) or
- *   given its row id. The server copy keeps its place, with the local feedback.
- * - Check-ins that came on the socket: placed again (placeCheckIn skips ones the server returned).
- * null if the server sent nothing, or anything else changed (leader sent, reply came), since
- * replacing would drop or double it.
+ * Replaces this chat's messages with a fresh copy from the server. Returns the new history, or null
+ * to keep what is on screen.
+ * - `before`: the history when the request was sent; `current`: the history now.
+ * - Other flows' messages, and those `keepInChat` keeps (e.g. the intro), stay as they are.
+ *
+ * Messages that changed on screen while the request was in flight:
+ * - Same row id as a server message: it is that message, edited (the leader gave 👍/👎) or just
+ *   given its row id. The server copy is used, in its place, with the leader's 👍/👎 copied onto it
+ *   (the server's answer may be older than the feedback).
+ * - A check-in that arrived on the WebSocket: added again with placeCheckIn, which skips it if the
+ *   server already returned it.
+ * - Anything else (the leader sent a message, a reply came): returns null, because replacing would
+ *   lose or duplicate it.
+ * Also returns null when the server returned no messages.
  */
 export function replaceChatMessages({ before, current, serverMessages, belongsToFlow = everyMessage, keepInChat = () => false, shownUpToId = 0 }) {
   if (!Array.isArray(serverMessages) || serverMessages.length === 0) return null
   const list = Array.isArray(current) ? current : []
   const earlier = new Set(Array.isArray(before) ? before : [])
   const serverIds = new Set(serverMessages.map(msg => msg?.updated_at).filter(isDbId))
+  // This chat's messages that are new or changed since the request was sent. Compared by object, so
+  // an edit (a new object for the same message) counts as changed.
   const changed = list.filter(msg => belongsToFlow(msg) && !keepInChat(msg) && !earlier.has(msg))
+  // Changed messages the server also returned: edits of existing messages, not new ones.
   const edited = new Map(changed.filter(msg => serverIds.has(msg?.updated_at)).map(msg => [msg.updated_at, msg]))
+  // Messages that are really new.
   const arrived = changed.filter(msg => !edited.has(msg?.updated_at))
   if (arrived.some(msg => !isCheckIn(msg))) return null
 
+  // The server copy, with the leader's 👍/👎 when the message was edited on screen.
   const withFeedback = msg => {
     const local = edited.get(msg?.updated_at)
     if (!local) return msg
