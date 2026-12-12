@@ -1336,6 +1336,39 @@ html, body {
   color: #fff;
 }
 
+/* "Start a new chat" under a bot message: a compact secondary action, styled like the sidebar's New chat. */
+.chat-message-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #5425af;
+  background: #fff;
+  border: 1px solid #5425af;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.chat-message-action-btn:hover:not(:disabled) {
+  background: #5425af;
+  color: #fff;
+}
+
+.chat-message-action-btn:focus-visible {
+  outline: 2px solid #5425af;
+  outline-offset: 2px;
+}
+
+.chat-message-action-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .chat-sidebar-loading {
   flex: 1;
   display: flex;
