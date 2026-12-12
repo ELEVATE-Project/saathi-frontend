@@ -66,7 +66,7 @@ import {
   NEW_CHAT_CARRY_STORAGE_KEY,
 } from "constants/dynamic-chat"
 import { isMobileVirtualKeyboard } from "services/utils"
-import { newestDbId, placeCheckIn } from "utils/checkInOrder"
+import { newestDbId, placeCheckIn, replaceChatMessages } from "utils/checkInOrder"
 
 // Check the server once, at once, for a check-in that was saved but never reached the page.
 const CHECK_IN_RECOVER_NOW = [0]
@@ -297,7 +297,7 @@ const DynamicVoiceChat = ({
   const checkInHoldRef = useRef(false)
   const isSocketConnectedRef = useRef(false)
   const connectToWebSocketRef = useRef(() => {})
-  const handleCompanyChatCallRef = useRef(null)
+  const fetchChatFromServerRef = useRef(null)
   const recoverMissedCheckInRef = useRef(() => {})
   const handleCheckInFrameRef = useRef(() => {})
   const sessionIdRef = useRef(sessionId)
@@ -1252,6 +1252,24 @@ const DynamicVoiceChat = ({
   // ========================================================================
 
   /**
+   * One full history request for this chat: its messages as { sentence, chatHistory } items, sorted by
+   * id, without the intro. Also keeps the check-in hint. With `requireList`, an answer without a
+   * message list throws instead of counting as an empty chat.
+   */
+  async function fetchChatFromServer(requireList = false) {
+    const freshData = await getChatsFromDB(sessionId)
+    checkInHintRef.current = {
+      session: sessionId,
+      due: freshData?.[MIP_CHECK_IN_DUE_KEY] === true,
+      latestId: freshData?.[MIP_LATEST_MESSAGE_ID_KEY] ?? null,
+    }
+    if (requireList && !Array.isArray(freshData?.results)) throw new Error("The chat history answer has no message list")
+    const sortedResult = quickSort(Array.isArray(freshData?.results) ? freshData.results : [], compareById)
+    return sortedResult.map(chat => transformChatMessage(chat, introMessage)).filter(Boolean)
+  }
+  fetchChatFromServerRef.current = fetchChatFromServer
+
+  /**
    * Fetches company chat history for the current session
    * Transforms and batches chat messages to avoid duplicates
    */
@@ -1290,13 +1308,7 @@ const DynamicVoiceChat = ({
       }
 
       try {
-        const freshData = await getChatsFromDB(sessionId)
-        checkInHintRef.current = {
-          session: sessionId,
-          due: freshData?.[MIP_CHECK_IN_DUE_KEY] === true,
-          latestId: freshData?.[MIP_LATEST_MESSAGE_ID_KEY] ?? null,
-        }
-        const sortedResult = quickSort(Array.isArray(freshData?.results) ? freshData.results : [], compareById)
+        const chatItems = await fetchChatFromServer()
         const intro_message = introMessage
 
         // Collect all new sentences and chat history items
@@ -1325,12 +1337,7 @@ const DynamicVoiceChat = ({
         }
 
         // Process all chat messages
-        sortedResult.forEach(chat => {
-          const transformed = transformChatMessage(chat, intro_message)
-          if (!transformed) {
-            return // Skip duplicates
-          }
-
+        chatItems.forEach(transformed => {
           // Only add if not already in chat history
           if (!existingChatIds.has(transformed.chatHistory.updated_at)) {
             newSentences.push(transformed.sentence)
@@ -1373,19 +1380,41 @@ const DynamicVoiceChat = ({
       }
     }
   }, [introMessage, sessionId])
-  handleCompanyChatCallRef.current = handleCompanyChatCall
 
   // ========================================================================
   // SECTION: MIP check-ins sent when a chat opens (backend BE-05)
   // ========================================================================
 
-  /** Reloads this chat's messages from the server (other flows' messages and the intro stay). */
+  /**
+   * Reloads this chat's messages from the server. The chat stays as it is until the answer is in, and
+   * stays when the request fails; then its messages are swapped in one step (other flows' messages and
+   * the intro stay, check-ins that came meanwhile are kept once). If the leader sent or a reply came
+   * during the request, what is shown is kept (utils/checkInOrder.js replaceChatMessages).
+   */
   async function reloadChatFromServer() {
-    const keep = getChatHistory().filter(
-      msg => !msgBelongsToFlow(msg, storageFlow) || String(msg.updated_at).startsWith(CHAT_SPECIAL_IDS.INTRO_MSG)
-    )
-    setChatHistory(keep)
-    await handleCompanyChatCallRef.current?.()
+    const session = sessionIdRef.current
+    const before = getChatHistory()
+    try {
+      const items = await fetchChatFromServerRef.current(true)
+      if (sessionIdRef.current !== session) return
+      const next = replaceChatMessages({
+        before,
+        current: getChatHistory(),
+        serverMessages: items.map(item => item.chatHistory),
+        belongsToFlow: msg => msgBelongsToFlow(msg, storageFlow),
+        keepInChat: msg => String(msg.updated_at).startsWith(CHAT_SPECIAL_IDS.INTRO_MSG),
+        shownUpToId: checkInShownUpToRef.current.session === session ? checkInShownUpToRef.current.id : 0,
+      })
+      if (!next) return
+      setChatHistory(next)
+      const shownBefore = new Set(before.map(msg => msg.updated_at))
+      const newSentences = items.filter(item => !shownBefore.has(item.chatHistory.updated_at)).map(item => item.sentence)
+      if (newSentences.length > 0) setSentences(prev => [...prev, ...newSentences])
+    } catch (error) {
+      console.error("Error reloading the chat from the server:", error)
+    } finally {
+      if (accessToken) setIsLoading(false)
+    }
   }
 
   /** One-row history request: is a check-in due, and the chat's newest message id. null on error or timeout. */

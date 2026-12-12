@@ -63,3 +63,26 @@ export function placeCheckIn(history, checkIn, belongsToFlow = everyMessage, sho
   }
   return [...list.slice(0, insertAt), checkIn, ...list.slice(insertAt)]
 }
+
+const isCheckIn = msg => !!msg?.extra_content?.check_in
+
+/**
+ * The history after this chat was loaded again from the server, or null to keep what is shown.
+ * `before` is the history when the request was sent, `current` the history now. This chat's messages
+ * (`belongsToFlow`, except those `keepInChat` keeps, such as the intro) become `serverMessages`; other
+ * flows' messages stay. Check-ins that came on the socket during the request are placed again
+ * (placeCheckIn leaves out one the server already returned). null when the server sent no messages,
+ * or when anything else of this chat changed during the request (the leader sent, a reply came):
+ * replacing would then drop or double those messages.
+ */
+export function replaceChatMessages({ before, current, serverMessages, belongsToFlow = everyMessage, keepInChat = () => false, shownUpToId = 0 }) {
+  if (!Array.isArray(serverMessages) || serverMessages.length === 0) return null
+  const list = Array.isArray(current) ? current : []
+  const earlier = new Set(Array.isArray(before) ? before : [])
+  const arrived = list.filter(msg => belongsToFlow(msg) && !keepInChat(msg) && !earlier.has(msg))
+  if (arrived.some(msg => !isCheckIn(msg))) return null
+
+  let next = [...list.filter(msg => !belongsToFlow(msg) || keepInChat(msg)), ...serverMessages]
+  for (const checkIn of arrived) next = placeCheckIn(next, checkIn, belongsToFlow, shownUpToId)
+  return next
+}
