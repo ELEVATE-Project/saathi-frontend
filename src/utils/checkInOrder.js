@@ -1,27 +1,23 @@
 /**
- * Where a MIP check-in pushed over the socket goes in the chat (saathi-backend BE-05).
- *
- * The backend sends a chat's due check-in when the chat is opened, before the leader's first
- * message on that socket is saved: the consumer holds that message until the check-in task is
- * done, and echoes a message back only once it has saved it. So in the backend's order the
- * check-in comes before any leader message that has not been echoed yet (received === false).
- * The chat page holds the composer until the check-in arrives, so normally there is none; this
- * keeps the screen in the backend's order when one slips through (an older backend, a very slow
- * task), and never merges the check-in into a reply that is streaming.
+ * Where a socket MIP check-in goes in the chat.
+ * The backend saves the chat-open check-in before the leader's first message and echoes a message
+ * only once saved, so the check-in goes above unechoed leader messages (received === false). The
+ * composer is held until it arrives; this covers one that slips through (older backend, slow task)
+ * and never merges it into a streaming reply.
  */
 import { CHAT_SOURCE } from "../constants/dynamic-chat"
 
-// Ids the chat page makes for messages are Date.now() values; ids from the backend are row ids, far below this.
+// Client ids are Date.now() values; backend row ids are far below this.
 export const CLIENT_ID_MIN = 1e12
 
-// How many of the chat's last messages are checked for the same check-in (shown twice in one visit).
+// Last messages checked for the same frame check-in (shown twice in one visit).
 const DUPLICATE_LOOKBACK = 3
 
 const everyMessage = () => true
 
 export const isDbId = id => Number.isInteger(id) && id > 0 && id < CLIENT_ID_MIN
 
-/** The newest backend row id among the chat's messages (0 when there is none). */
+/** Newest backend row id in the chat (0 if none). */
 export function newestDbId(history, belongsToFlow = everyMessage) {
   return (Array.isArray(history) ? history : []).reduce(
     (max, msg) => (belongsToFlow(msg) && isDbId(msg?.updated_at) && msg.updated_at > max ? msg.updated_at : max),
@@ -36,20 +32,23 @@ const sameCheckIn = (a, b) =>
   JSON.stringify(a?.extra_content?.mip_ids ?? []) === JSON.stringify(b?.extra_content?.mip_ids ?? [])
 
 /**
- * A new history with `checkIn` (a bot message whose extra_content has check_in) placed above the
- * leader messages at the end of this chat that the backend has not echoed yet, else at the end.
- * `belongsToFlow(msg)` says which messages are this chat's (the history holds other flows too).
- * Returns `history` itself when the same check-in is already among the chat's last messages and
- * came in during this visit: shown from a frame (a client id), or loaded from the server with a row
- * id above `shownUpToId`, the newest row id the chat showed before the check-in wait began. An
- * older row with the same text is an earlier check-in (the leader may not have answered last
- * week's), so the new one is still shown.
+ * `history` with `checkIn` placed above this chat's trailing unechoed leader messages, else at the end.
+ * `belongsToFlow` picks this chat's messages (the history holds other flows too).
+ * Returns `history` itself if already shown:
+ * - row id: any message of the chat has that id;
+ * - frame (client id): the same check-in is in the last messages and came this visit (client id, or
+ *   row id above `shownUpToId`, the newest row shown before the check-in wait).
+ * An older same-text row is an earlier check-in, and different row ids are different check-ins.
  */
 export function placeCheckIn(history, checkIn, belongsToFlow = everyMessage, shownUpToId = 0) {
   const list = Array.isArray(history) ? history : []
   const chatMessages = list.filter(belongsToFlow)
-  const cameInThisVisit = msg => !(isDbId(msg?.updated_at) && msg.updated_at <= shownUpToId)
-  if (chatMessages.slice(-DUPLICATE_LOOKBACK).some(msg => cameInThisVisit(msg) && sameCheckIn(msg, checkIn))) return list
+  if (isDbId(checkIn?.updated_at)) {
+    if (chatMessages.some(msg => msg?.updated_at === checkIn.updated_at)) return list
+  } else {
+    const cameInThisVisit = msg => !(isDbId(msg?.updated_at) && msg.updated_at <= shownUpToId)
+    if (chatMessages.slice(-DUPLICATE_LOOKBACK).some(msg => cameInThisVisit(msg) && sameCheckIn(msg, checkIn))) return list
+  }
 
   let insertAt = list.length
   for (let i = list.length - 1; i >= 0; i--) {
@@ -66,23 +65,36 @@ export function placeCheckIn(history, checkIn, belongsToFlow = everyMessage, sho
 
 const isCheckIn = msg => !!msg?.extra_content?.check_in
 
+// Fields the leader edits on a shown message (MessageActionBar, FeedbackModal).
+const FEEDBACK_FIELDS = ["thumbs_up", "thumbs_down"]
+
 /**
- * The history after this chat was loaded again from the server, or null to keep what is shown.
- * `before` is the history when the request was sent, `current` the history now. This chat's messages
- * (`belongsToFlow`, except those `keepInChat` keeps, such as the intro) become `serverMessages`; other
- * flows' messages stay. Check-ins that came on the socket during the request are placed again
- * (placeCheckIn leaves out one the server already returned). null when the server sent no messages,
- * or when anything else of this chat changed during the request (the leader sent, a reply came):
- * replacing would then drop or double those messages.
+ * History after reloading this chat from the server, or null to keep what is shown.
+ * `before` = history at request time, `current` = now. This chat's messages (except `keepInChat`,
+ * e.g. the intro) become `serverMessages`; other flows stay.
+ * - Changed during the request, row id returned by the server: the same message edited (feedback) or
+ *   given its row id. The server copy keeps its place, with the local feedback.
+ * - Check-ins that came on the socket: placed again (placeCheckIn skips ones the server returned).
+ * null if the server sent nothing, or anything else changed (leader sent, reply came), since
+ * replacing would drop or double it.
  */
 export function replaceChatMessages({ before, current, serverMessages, belongsToFlow = everyMessage, keepInChat = () => false, shownUpToId = 0 }) {
   if (!Array.isArray(serverMessages) || serverMessages.length === 0) return null
   const list = Array.isArray(current) ? current : []
   const earlier = new Set(Array.isArray(before) ? before : [])
-  const arrived = list.filter(msg => belongsToFlow(msg) && !keepInChat(msg) && !earlier.has(msg))
+  const serverIds = new Set(serverMessages.map(msg => msg?.updated_at).filter(isDbId))
+  const changed = list.filter(msg => belongsToFlow(msg) && !keepInChat(msg) && !earlier.has(msg))
+  const edited = new Map(changed.filter(msg => serverIds.has(msg?.updated_at)).map(msg => [msg.updated_at, msg]))
+  const arrived = changed.filter(msg => !edited.has(msg?.updated_at))
   if (arrived.some(msg => !isCheckIn(msg))) return null
 
-  let next = [...list.filter(msg => !belongsToFlow(msg) || keepInChat(msg)), ...serverMessages]
+  const withFeedback = msg => {
+    const local = edited.get(msg?.updated_at)
+    if (!local) return msg
+    const feedback = Object.fromEntries(FEEDBACK_FIELDS.filter(field => field in local).map(field => [field, local[field]]))
+    return { ...msg, ...feedback }
+  }
+  let next = [...list.filter(msg => !belongsToFlow(msg) || keepInChat(msg)), ...serverMessages.map(withFeedback)]
   for (const checkIn of arrived) next = placeCheckIn(next, checkIn, belongsToFlow, shownUpToId)
   return next
 }
