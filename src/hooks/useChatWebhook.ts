@@ -41,7 +41,11 @@ export function useChatWebhook(url: string, options: UseChatWebhookOptions = {})
     }
 
     try {
-      ws.current = new WebSocket(url)
+      const socket = new WebSocket(url)
+      ws.current = socket
+      // The new socket is not open yet, and an "intentional close" mark belongs to an earlier one.
+      setIsConnected(false)
+      intentionalClose.current = false
 
       ws.current.onopen = event => {
         if (!ws.current) return
@@ -67,6 +71,9 @@ export function useChatWebhook(url: string, options: UseChatWebhookOptions = {})
       }
 
       ws.current.onclose = event => {
+        // A newer socket has replaced this one, so its close says nothing about the chat now open.
+        if (ws.current !== socket) return
+
         setIsConnected(false)
         if (onClose) onClose(event)
 
@@ -100,6 +107,8 @@ export function useChatWebhook(url: string, options: UseChatWebhookOptions = {})
     if (ws.current) {
       ws.current.close()
     }
+    // Not connected from now on: the close event can arrive much later.
+    setIsConnected(false)
   }, [])
 
   const resetReconnectCount = useCallback(() => {

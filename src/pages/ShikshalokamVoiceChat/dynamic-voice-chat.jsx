@@ -292,6 +292,8 @@ const DynamicVoiceChat = ({
   const checkInAbortRef = useRef(null)
   // Check-in frames received while waiting, compared with the done frame's count.
   const checkInFramesRef = useRef(0)
+  // Temporary id of the last check-in frame, so that the next one gets a higher id (same millisecond).
+  const lastCheckInTempIdRef = useRef(0)
   // Identifies the running recovery check; changed to stop it (the leader sends, or the session changes).
   const checkInRecoveryRef = useRef(0)
   // { session, id }: the newest row id the chat showed when its check was settled. A check-in row
@@ -1483,7 +1485,11 @@ const DynamicVoiceChat = ({
   // A check-in frame from the socket (see onWebSocketMessage).
   handleCheckInFrameRef.current = message => {
     checkInFramesRef.current += 1
-    const tempId = Date.now()
+    const currentHistory = getChatHistory()
+    // Unique, also for frames in the same millisecond: the bubble's backend id is set by this id below.
+    let tempId = Math.max(Date.now(), lastCheckInTempIdRef.current + 1)
+    while (currentHistory.some(msg => msg?.updated_at === tempId)) tempId += 1
+    lastCheckInTempIdRef.current = tempId
     const checkIn = createMessage({
       msg: message?.msg || "",
       source: CHAT_SOURCE.BOT,
@@ -1492,7 +1498,6 @@ const DynamicVoiceChat = ({
       flowType: storageFlow,
     })
     checkIn.extra_content = message.extra_content
-    const currentHistory = getChatHistory()
     const shownUpTo = checkInShownUpToRef.current.session === sessionIdRef.current ? checkInShownUpToRef.current.id : 0
     const placed = placeCheckIn(currentHistory, checkIn, msg => msgBelongsToFlow(msg, storageFlow), shownUpTo)
     if (placed === currentHistory) return   // the same check-in is already shown
