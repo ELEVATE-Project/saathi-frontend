@@ -1396,13 +1396,15 @@ const DynamicVoiceChat = ({
    * stays when the request fails; then its messages are swapped in one step (other flows' messages and
    * the intro stay, check-ins that came meanwhile are kept once). If the leader sent or a reply came
    * during the request, what is shown is kept (utils/checkInOrder.js replaceChatMessages).
+   * Returns true when the server's messages were accepted and written to the chat history (it doesn't
+   * wait for the screen to update), false when the chat was left as it is.
    */
   async function reloadChatFromServer() {
     const session = sessionIdRef.current
     const before = getChatHistory()
     try {
       const items = await fetchChatFromServerRef.current(true)
-      if (sessionIdRef.current !== session) return
+      if (sessionIdRef.current !== session) return false
       const next = replaceChatMessages({
         before,
         current: getChatHistory(),
@@ -1411,13 +1413,15 @@ const DynamicVoiceChat = ({
         keepInChat: msg => String(msg.updated_at).startsWith(CHAT_SPECIAL_IDS.INTRO_MSG),
         shownUpToId: checkInShownUpToRef.current.session === session ? checkInShownUpToRef.current.id : 0,
       })
-      if (!next) return
+      if (!next) return false
       setChatHistory(next)
       const shownBefore = new Set(before.map(msg => msg.updated_at))
       const newSentences = items.filter(item => !shownBefore.has(item.chatHistory.updated_at)).map(item => item.sentence)
       if (newSentences.length > 0) setSentences(prev => [...prev, ...newSentences])
+      return true
     } catch (error) {
       console.error("Error reloading the chat from the server:", error)
+      return false
     } finally {
       if (accessToken) setIsLoading(false)
     }
@@ -1441,8 +1445,9 @@ const DynamicVoiceChat = ({
 
   // After the wait ended without the check-in (timer, closed socket, fewer frames than the done
   // frame's count, or count 0 while one was due): after each delay, if the server has a newer
-  // message than this page shows, load the chat again. Stops when the leader sends or the session
-  // changes.
+  // message than this page shows, load the chat again. If that reload left the chat as it was (it
+  // failed, or a newer message came meanwhile), the next delay tries again. Stops when a reload is
+  // applied, the leader sends or the session changes.
   recoverMissedCheckInRef.current = async (session, delays) => {
     const run = ++checkInRecoveryRef.current
     const stillWanted = () => checkInRecoveryRef.current === run && sessionIdRef.current === session
@@ -1453,8 +1458,7 @@ const DynamicVoiceChat = ({
         const hint = await probeCheckIn(session)
         if (!hint || !stillWanted()) continue
         if (hint.latestId && hint.latestId > newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow))) {
-          await reloadChatFromServer()
-          return
+          if (await reloadChatFromServer()) return
         }
       }
     } catch (error) {

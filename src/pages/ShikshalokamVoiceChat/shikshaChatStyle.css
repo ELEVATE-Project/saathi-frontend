@@ -1350,8 +1350,13 @@ html, body {
   border: 1px solid #5425af;
   border-radius: 8px;
   cursor: pointer;
-  white-space: nowrap;
+  max-width: 100%;
   transition: background 0.15s, color 0.15s;
+}
+
+/* Keep the icon full size when a long label wraps. */
+.chat-message-action-btn svg {
+  flex-shrink: 0;
 }
 
 .chat-message-action-btn:hover:not(:disabled) {
