@@ -286,7 +286,10 @@ const DynamicVoiceChat = ({
   const checkInCheckedSessionRef = useRef(null)
   // True while the socket was opened only to receive the check-in: it closes silently when idle.
   const checkInOnlySocketRef = useRef(false)
+  // The 30 s limit of the running check. It covers the whole check: probe, reload and the wait.
   const checkInTimerRef = useRef(null)
+  // AbortController of the chat reload started by the check or its recovery (timeout, session change).
+  const checkInAbortRef = useRef(null)
   // Check-in frames received while waiting, compared with the done frame's count.
   const checkInFramesRef = useRef(0)
   // Identifies the running recovery check; changed to stop it (the leader sends, or the session changes).
@@ -311,21 +314,26 @@ const DynamicVoiceChat = ({
 
   // Ends the wait for the check-in (done frame, 30 s timer, socket closed). With `recoverDelays`,
   // checks the server after each delay for a check-in that was saved but never reached this page,
-  // and loads it.
-  const finishCheckInWait = useCallback(recoverDelays => {
+  // and loads it. The chat-open check passes its session as `checkingSession`, to end also while it
+  // is still asking the server (gate not pending yet); socket events only end a pending wait.
+  const finishCheckInWait = useCallback((recoverDelays, checkingSession = null) => {
     const gate = checkInGateRef.current
-    if (gate.status !== CHECK_IN_PENDING) return
+    const session = gate.status === CHECK_IN_PENDING ? gate.session : checkingSession
+    if (!session || (gate.session === session && gate.status === CHECK_IN_DONE)) return
     clearTimeout(checkInTimerRef.current)
     checkInTimerRef.current = null
-    setCheckInGateFor(gate.session, CHECK_IN_DONE)
-    if (recoverDelays?.length) recoverMissedCheckInRef.current(gate.session, recoverDelays)
+    setCheckInGateFor(session, CHECK_IN_DONE)
+    if (recoverDelays?.length) recoverMissedCheckInRef.current(session, recoverDelays)
   }, [setCheckInGateFor])
 
   // Drops all check-in state (switching session, new chat, unmount). The old socket is closed by
-  // the caller; a late answer for the old session is ignored because it carries that session.
+  // the caller; a late answer for the old session is ignored because it carries that session, and a
+  // reload still running is cancelled, so it can't change the chat when the same chat is opened again.
   const clearCheckInPending = useCallback(() => {
     clearTimeout(checkInTimerRef.current)
     checkInTimerRef.current = null
+    checkInAbortRef.current?.abort()
+    checkInAbortRef.current = null
     checkInOnlySocketRef.current = false
     checkInFramesRef.current = 0
     checkInRecoveryRef.current += 1
@@ -1255,10 +1263,12 @@ const DynamicVoiceChat = ({
    * One full history request for this chat: its messages as { sentence, chatHistory } items, sorted by
    * id, without the intro. Also keeps the check-in hint. With `requireList`, an answer without a
    * message list throws instead of counting as an empty chat. Callers drop the items when another chat
-   * was opened meanwhile (the history in the store is the open chat's).
+   * was opened meanwhile (the history in the store is the open chat's). `signal` cancels the request; a
+   * cancelled one always throws and keeps no hint.
    */
-  async function fetchChatFromServer(requireList = false) {
-    const freshData = await getChatsFromDB(sessionId)
+  async function fetchChatFromServer(requireList = false, signal) {
+    const freshData = await getChatsFromDB(sessionId, {}, signal)
+    if (signal?.aborted) throw new Error("The chat history request was cancelled")
     if (sessionIdRef.current === sessionId) {
       checkInHintRef.current = {
         session: sessionId,
@@ -1397,13 +1407,14 @@ const DynamicVoiceChat = ({
    * the intro stay, check-ins that came meanwhile are kept once). If the leader sent or a reply came
    * during the request, what is shown is kept (utils/checkInOrder.js replaceChatMessages).
    * Returns true when the server's messages were accepted and written to the chat history (it doesn't
-   * wait for the screen to update), false when the chat was left as it is.
+   * wait for the screen to update), false when the chat was left as it is. Once `signal` is aborted
+   * (timeout, session change) it changes nothing any more, also when the answer still comes.
    */
-  async function reloadChatFromServer() {
+  async function reloadChatFromServer(signal) {
     const session = sessionIdRef.current
     const before = getChatHistory()
     try {
-      const items = await fetchChatFromServerRef.current(true)
+      const items = await fetchChatFromServerRef.current(true, signal)
       if (sessionIdRef.current !== session) return false
       const next = replaceChatMessages({
         before,
@@ -1420,10 +1431,11 @@ const DynamicVoiceChat = ({
       if (newSentences.length > 0) setSentences(prev => [...prev, ...newSentences])
       return true
     } catch (error) {
-      console.error("Error reloading the chat from the server:", error)
+      if (!signal?.aborted) console.error("Error reloading the chat from the server:", error)
       return false
     } finally {
-      if (accessToken) setIsLoading(false)
+      // Not for a cancelled or old request: the loader then belongs to the chat opened since.
+      if (accessToken && !signal?.aborted && sessionIdRef.current === session) setIsLoading(false)
     }
   }
 
@@ -1451,6 +1463,8 @@ const DynamicVoiceChat = ({
   recoverMissedCheckInRef.current = async (session, delays) => {
     const run = ++checkInRecoveryRef.current
     const stillWanted = () => checkInRecoveryRef.current === run && sessionIdRef.current === session
+    const recovery = new AbortController()
+    checkInAbortRef.current = recovery
     try {
       for (const delay of delays) {
         if (delay) await new Promise(resolve => setTimeout(resolve, delay))
@@ -1458,7 +1472,7 @@ const DynamicVoiceChat = ({
         const hint = await probeCheckIn(session)
         if (!hint || !stillWanted()) continue
         if (hint.latestId && hint.latestId > newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow))) {
-          if (await reloadChatFromServer()) return
+          if (await reloadChatFromServer(recovery.signal)) return
         }
       }
     } catch (error) {
@@ -1528,34 +1542,46 @@ const DynamicVoiceChat = ({
   // Once per session, when an existing chat is shown: is a check-in due? The answer comes with a
   // full history load; a chat restored from this browser asks with a one-row request (and loads
   // the chat again if the server has newer messages). If one is due, open the socket and wait.
+  // The composer is held from here on, so the 30 s limit also starts here and is never restarted: when
+  // it is reached, whatever step is running is dropped and the composer is released.
   useEffect(() => {
     if (!checkInEligible || checkInCheckedSessionRef.current === sessionId) return
     checkInCheckedSessionRef.current = sessionId
     const session = sessionId
+    const check = new AbortController()
+    checkInAbortRef.current = check
+    const stopped = () => check.signal.aborted || sessionIdRef.current !== session
+    const noteShownUpTo = () => {
+      checkInShownUpToRef.current = { session, id: newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow)) }
+    }
+    clearTimeout(checkInTimerRef.current)
+    checkInTimerRef.current = setTimeout(() => {
+      check.abort()
+      if (checkInGateRef.current.session !== session) noteShownUpTo()   // not noted yet: still asking the server
+      finishCheckInWait(CHECK_IN_RECOVER_NOW, session)
+    }, MIP_CHECK_IN_PENDING_TIMEOUT_MS)
     ;(async () => {
       let hint = checkInHintRef.current?.session === session ? checkInHintRef.current : null
       checkInHintRef.current = null
       if (!hint) {
         hint = await probeCheckIn(session)
-        if (sessionIdRef.current !== session) return
+        if (stopped()) return
         if (hint?.latestId && hint.latestId > newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow))) {
-          await reloadChatFromServer()
-          if (sessionIdRef.current !== session) return
+          await reloadChatFromServer(check.signal)
+          if (stopped()) return
           if (checkInHintRef.current?.session === session) hint = checkInHintRef.current
           checkInHintRef.current = null
         }
       }
       if (checkInGateRef.current.session === session && checkInGateRef.current.status === CHECK_IN_DONE) return
-      checkInShownUpToRef.current = { session, id: newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow)) }
+      noteShownUpTo()
       if (!hint?.due || isSocketConnectedRef.current) {
-        setCheckInGateFor(session, CHECK_IN_DONE)
+        finishCheckInWait(null, session)
         return
       }
       checkInOnlySocketRef.current = true
       checkInFramesRef.current = 0
       setCheckInGateFor(session, CHECK_IN_PENDING)
-      clearTimeout(checkInTimerRef.current)
-      checkInTimerRef.current = setTimeout(() => finishCheckInWait(CHECK_IN_RECOVER_NOW), MIP_CHECK_IN_PENDING_TIMEOUT_MS)
       connectToWebSocketRef.current()
     })()
   // eslint-disable-next-line react-hooks/exhaustive-deps

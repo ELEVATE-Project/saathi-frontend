@@ -71,8 +71,9 @@ export const MIP_TAG_DISPLAY = {
  * When one is due the chat opens the WebSocket, whose authenticate queues the task that sends it,
  * then a top-level `mip_check_ins_done` frame ({source: "system", event, count}).
  * The composer stays held until that frame, or for at most MIP_CHECK_IN_PENDING_TIMEOUT_MS, so the
- * leader's first message always comes after the check-in. A chat restored from local storage waits
- * at most MIP_CHECK_IN_PROBE_TIMEOUT_MS for the one-row "is one due?" check.
+ * leader's first message comes after the check-in. That limit covers the whole check, from its start:
+ * a chat restored from local storage first waits at most MIP_CHECK_IN_PROBE_TIMEOUT_MS for the one-row
+ * "is one due?" check, and reloads its messages if the server has newer ones.
  */
 export const MIP_CHECK_INS_PARAM = "mip_check_ins"
 export const MIP_CHECK_INS_SOCKET = "socket"
