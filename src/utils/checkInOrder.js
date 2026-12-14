@@ -97,6 +97,14 @@ const FEEDBACK_FIELDS = ["thumbs_up", "thumbs_down"]
  * - Anything else (the leader sent a message, a reply came): returns null, because replacing would
  *   lose or duplicate it.
  * Also returns null when the server returned no messages.
+ *
+ * Leader messages the server has not returned yet (not saved, or saved just after its answer) are kept
+ * at the end of the chat. `received` can't tell which ones: one echo marks every waiting message with the
+ * same text, and a message whose save failed is echoed too. So a message with a temporary id counts as
+ * saved only if the server returned a new row with its text (text is all they share; each row counts once).
+ * Returns null when that gives no safe answer:
+ * - a message not echoed yet has such a row: it may be its own, or the same text from another device;
+ * - another message comes after the unsaved one, so its place among the server's messages is unknown.
  */
 export function replaceChatMessages({ before, current, serverMessages, belongsToFlow = everyMessage, keepInChat = () => false, shownUpToId = 0 }) {
   if (!Array.isArray(serverMessages) || serverMessages.length === 0) return null
@@ -112,6 +120,21 @@ export function replaceChatMessages({ before, current, serverMessages, belongsTo
   const arrived = changed.filter(msg => !edited.has(msg?.updated_at))
   if (arrived.some(msg => !isCheckIn(msg))) return null
 
+  // This chat's leader messages that the server has not returned.
+  const chatMessages = list.filter(msg => belongsToFlow(msg) && !keepInChat(msg))
+  const shownIds = new Set(chatMessages.map(msg => msg?.updated_at).filter(isDbId))
+  const newRowTexts = serverMessages.filter(msg => msg?.source === CHAT_SOURCE.USER && !shownIds.has(msg?.updated_at)).map(msg => msg.msg)
+  const unsaved = []
+  for (const msg of chatMessages) {
+    if (msg?.source !== CHAT_SOURCE.USER || isDbId(msg.updated_at)) continue
+    const row = newRowTexts.indexOf(msg.msg)
+    if (row === -1) unsaved.push(msg)
+    else if (msg.received === false) return null
+    else newRowTexts.splice(row, 1)
+  }
+  const firstUnsaved = chatMessages.length - unsaved.length
+  if (unsaved.some((msg, i) => msg !== chatMessages[firstUnsaved + i])) return null
+
   // The server copy, with the leader's 👍/👎 when the message was edited on screen.
   const withFeedback = msg => {
     const local = edited.get(msg?.updated_at)
@@ -121,5 +144,6 @@ export function replaceChatMessages({ before, current, serverMessages, belongsTo
   }
   let next = [...list.filter(msg => !belongsToFlow(msg) || keepInChat(msg)), ...serverMessages.map(withFeedback)]
   for (const checkIn of arrived) next = placeCheckIn(next, checkIn, belongsToFlow, shownUpToId)
-  return next
+  // Added last, so check-ins stay above them and placeCheckIn's duplicate check doesn't see them.
+  return [...next, ...unsaved]
 }
