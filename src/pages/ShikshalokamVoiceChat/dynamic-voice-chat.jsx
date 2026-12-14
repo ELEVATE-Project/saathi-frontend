@@ -52,8 +52,28 @@ import useCustomMediaQuery from "hooks/useCustomMediaQuery"
 import useSmartChatStorage from "hooks/useSmartChatStorage"
 import useVoiceRecord, { default_wave_surfer_config } from "../interview-text-voice/useVoiceRecord"
 import WaveSurferPlayer from "../interview-text-voice/voice-player"
-import { CHAT_SOURCE, CHAT_SPECIAL_IDS } from "constants/dynamic-chat"
+import {
+  CHAT_ACTION_NEW_CHAT,
+  CHAT_SOURCE,
+  CHAT_SPECIAL_IDS,
+  MIP_CHECK_IN_DUE_KEY,
+  MIP_CHECK_IN_PENDING_TIMEOUT_MS,
+  MIP_CHECK_IN_PROBE_TIMEOUT_MS,
+  MIP_CHECK_IN_RECOVERY_DELAYS_MS,
+  MIP_CHECK_INS_DONE_EVENT,
+  MIP_LATEST_MESSAGE_ID_KEY,
+  NEW_CHAT_CARRY_MAX_AGE_MS,
+  NEW_CHAT_CARRY_STORAGE_KEY,
+} from "constants/dynamic-chat"
 import { isMobileVirtualKeyboard } from "services/utils"
+import { newestDbId, placeCheckIn, replaceChatMessages } from "utils/checkInOrder"
+
+// Check the server once, at once, for a check-in that was saved but never reached the page.
+const CHECK_IN_RECOVER_NOW = [0]
+
+// Status of the chat-open MIP check-in of a session (checkInGate.status).
+const CHECK_IN_PENDING = "pending"   // one is due: the socket is open and the composer waits for it
+const CHECK_IN_DONE = "done"         // settled: none due, it arrived, or the wait ended
 
 
 
@@ -236,6 +256,11 @@ const DynamicVoiceChat = ({
   const isLogoutNavigationRef = useRef(false)
   const hasStreamedRef = useRef(false)
   const quickReplyLockRef = useRef(new Set())
+  // "Start a new chat" (extra_content.action NEW_CHAT): one tap at a time, and the carried request is sent
+  // at most once per page load.
+  const newChatActionLockRef = useRef(false)
+  const [isNewChatActionStarting, setIsNewChatActionStarting] = useState(false)
+  const newChatCarrySentRef = useRef(false)
   // Holds the last user message text to be resent when the socket reconnects
   // after a page reload mid-response. Consumed once in onWebSocketOpen and
   // cleared immediately so it never fires on subsequent reconnects.
@@ -247,6 +272,79 @@ const DynamicVoiceChat = ({
   // Set by handleSendMessage before it queues an authenticate payload so that
   // onWebSocketOpen knows the queue already has one and skips sending a duplicate.
   const isAuthAlreadyQueuedRef = useRef(false)
+
+  // ── MIP check-ins sent when a chat opens (backend BE-05) ──
+  // getChatsFromDB always asks with mip_check_ins=socket, so the history API writes no check-in and
+  // says whether one is due; when one is, the socket is opened and the check-in arrives on it. Until
+  // the session's check is settled the composer is held, so the leader's first message always comes
+  // after the check-in (on screen, in the DB and in the LLM's context).
+  const [checkInGate, setCheckInGate] = useState({ session: null, status: null })
+  const checkInGateRef = useRef(checkInGate)
+  // { session, due, latestId } from the last full history load (handleCompanyChatCall), used once.
+  const checkInHintRef = useRef(null)
+  // The session the chat-open check already ran for: it runs once per session.
+  const checkInCheckedSessionRef = useRef(null)
+  // True while the socket was opened only to receive the check-in: it closes silently when idle.
+  const checkInOnlySocketRef = useRef(false)
+  // The 30 s limit of the running check. It covers the whole check: probe, reload and the wait.
+  const checkInTimerRef = useRef(null)
+  // AbortController of the chat reload started by the check or its recovery (timeout, session change).
+  const checkInAbortRef = useRef(null)
+  // Check-in frames received while waiting, compared with the done frame's count.
+  const checkInFramesRef = useRef(0)
+  // Temporary id of the last check-in frame, so that the next one gets a higher id (same millisecond).
+  const lastCheckInTempIdRef = useRef(0)
+  // Identifies the running recovery check; changed to stop it (the leader sends, or the session changes).
+  const checkInRecoveryRef = useRef(0)
+  // { session, id }: the newest row id the chat showed when its check was settled. A check-in row
+  // above it came in during this visit (see placeCheckIn); one at or below it is an earlier one.
+  const checkInShownUpToRef = useRef({ session: null, id: 0 })
+  const checkInHoldRef = useRef(false)
+  const isSocketConnectedRef = useRef(false)
+  const connectToWebSocketRef = useRef(() => {})
+  const fetchChatFromServerRef = useRef(null)
+  const recoverMissedCheckInRef = useRef(() => {})
+  const handleCheckInFrameRef = useRef(() => {})
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
+
+  const setCheckInGateFor = useCallback((session, status) => {
+    const gate = { session, status }
+    checkInGateRef.current = gate
+    setCheckInGate(gate)
+  }, [])
+
+  // Ends the wait for the check-in (done frame, 30 s timer, socket closed). With `recoverDelays`,
+  // checks the server after each delay for a check-in that was saved but never reached this page,
+  // and loads it. The chat-open check passes its session as `checkingSession`, to end also while it
+  // is still asking the server (gate not pending yet); socket events only end a pending wait.
+  const finishCheckInWait = useCallback((recoverDelays, checkingSession = null) => {
+    const gate = checkInGateRef.current
+    const session = gate.status === CHECK_IN_PENDING ? gate.session : checkingSession
+    if (!session || (gate.session === session && gate.status === CHECK_IN_DONE)) return
+    clearTimeout(checkInTimerRef.current)
+    checkInTimerRef.current = null
+    setCheckInGateFor(session, CHECK_IN_DONE)
+    if (recoverDelays?.length) recoverMissedCheckInRef.current(session, recoverDelays)
+  }, [setCheckInGateFor])
+
+  // Drops all check-in state (switching session, new chat, unmount). The old socket is closed by
+  // the caller; a late answer for the old session is ignored because it carries that session, and a
+  // reload still running is cancelled, so it can't change the chat when the same chat is opened again.
+  const clearCheckInPending = useCallback(() => {
+    clearTimeout(checkInTimerRef.current)
+    checkInTimerRef.current = null
+    checkInAbortRef.current?.abort()
+    checkInAbortRef.current = null
+    checkInOnlySocketRef.current = false
+    checkInFramesRef.current = 0
+    checkInRecoveryRef.current += 1
+    checkInHintRef.current = null
+    checkInCheckedSessionRef.current = null
+    setCheckInGateFor(null, null)
+  }, [setCheckInGateFor])
+
+  useEffect(() => () => clearCheckInPending(), [sessionId, clearCheckInPending])
 
   useEffect(() => {
     onProfileExtractedRef.current = onProfileExtracted
@@ -435,6 +533,9 @@ const DynamicVoiceChat = ({
   const resetIntentionalCloseRef = useRef(() => {})
 
   const onFinalReconnectAttempt = useCallback(async () => {
+    // A socket opened only to receive a MIP check-in gets no reconnect popup: the next send
+    // reconnects. A rejected session still gets the session-expired popup below.
+    if (checkInOnlySocketRef.current && !wsSystemErrorRef.current) return
     setShowProfileModal(false)
     if (isPopupMode) return
 
@@ -483,7 +584,8 @@ const DynamicVoiceChat = ({
 
   const onWebSocketClose = useCallback(event => {
     console.log("closed", event)
-  }, [])
+    finishCheckInWait(CHECK_IN_RECOVER_NOW)
+  }, [finishCheckInWait])
 
   const onWebSocketError = useCallback(error => {
     console.error("error", error)
@@ -588,10 +690,21 @@ const DynamicVoiceChat = ({
         return
       }
 
+      // The chat-open MIP check-in task has ended (top-level frame: {source, event, count}).
+      if (data?.event === MIP_CHECK_INS_DONE_EVENT) {
+        const count = Number(data?.count) || 0
+        if (count > checkInFramesRef.current) finishCheckInWait(CHECK_IN_RECOVER_NOW)        // lost, or saved by another socket
+        else if (count === 0) finishCheckInWait(MIP_CHECK_IN_RECOVERY_DELAYS_MS)            // claimed elsewhere?
+        else finishCheckInWait(null)
+        return
+      }
+
       if (data?.event === env.WS_IDLE_TIMEOUT_EVENT() && data?.source === env.WS_IDLE_TIMEOUT_SOURCE()) {
-        setShowProfileModal(false)
         markIntentionalCloseRef.current()
         setTimeout(() => resetIntentionalCloseRef.current(), 500)
+        // A socket opened only to receive a MIP check-in closes silently; the next send reconnects.
+        if (checkInOnlySocketRef.current) return
+        setShowProfileModal(false)
         onFinalReconnectAttempt()
         return
       }
@@ -604,6 +717,13 @@ const DynamicVoiceChat = ({
       const message = data["text"]
   
       if (!message) return
+
+      // A MIP check-in pushed when the chat opened: its own bubble in the backend's order, never
+      // merged into a reply that is streaming (utils/checkInOrder.js).
+      if (message.source === CHAT_SOURCE.BOT && message?.extra_content?.check_in) {
+        handleCheckInFrameRef.current(message)
+        return
+      }
   
       if (message.source === "bot") {
         setIsStreamingComplete(false)
@@ -752,7 +872,7 @@ const DynamicVoiceChat = ({
         }
       }
     },
-    [isPopupMode, completeProfileExtraction, t, onFinalReconnectAttempt]
+    [isPopupMode, completeProfileExtraction, t, onFinalReconnectAttempt, finishCheckInWait]
   )
 
   const isShikshalokamPublicType = true
@@ -768,6 +888,12 @@ const DynamicVoiceChat = ({
     return chatHistory.filter(msg => msgBelongsToFlow(msg, storageFlow))
   }, [chatHistory, storageFlow])
 
+  // The messages drawn in the chat (the intro is shown elsewhere).
+  const visibleChatHistory = useMemo(
+    () => (filteredChatHistory || []).filter(chat => !String(chat.updated_at).startsWith(CHAT_SPECIAL_IDS.INTRO_MSG)),
+    [filteredChatHistory]
+  )
+
   const isInitialising = useMemo(() => {
     // In popup mode, don't gate on filteredChatHistory — the popup fetches its
     // own intro independently and the shared store may not have profile-flow
@@ -775,6 +901,22 @@ const DynamicVoiceChat = ({
     if (isPopupMode) return !sessionId
     return !sessionId || filteredChatHistory?.length === 0
   }, [sessionId, filteredChatHistory, isPopupMode])
+
+  // The chat-open check-in check applies to an existing chat of the main flow (one the leader has
+  // written in); while it is not settled for this session, the composer is held.
+  const checkInEligible = useMemo(
+    () =>
+      !isPopupMode &&
+      storageFlow !== env.PROFILE_FLOW_NAME() &&
+      !!sessionId &&
+      !!flowInfo?.websocket_url &&
+      !!accessToken &&
+      !!filteredChatHistory?.some(chat => chat?.source === CHAT_SOURCE.USER),
+    [isPopupMode, storageFlow, sessionId, flowInfo?.websocket_url, accessToken, filteredChatHistory]
+  )
+  const isCheckInPending = checkInGate.session === sessionId && checkInGate.status === CHECK_IN_PENDING
+  const checkInHold = checkInEligible && !(checkInGate.session === sessionId && checkInGate.status === CHECK_IN_DONE)
+  checkInHoldRef.current = checkInHold
 
   const webSocketUrl = useMemo(() => {
     return `${env.WS_PROTOCOL()}://${env.WEBSOCKET_HOST()}/${flowInfo ? flowInfo.websocket_url : ""}`
@@ -800,6 +942,8 @@ const DynamicVoiceChat = ({
   resetReconnectCountRef.current = resetReconnectCount
   markIntentionalCloseRef.current = markIntentionalClose
   resetIntentionalCloseRef.current = resetIntentionalClose
+  isSocketConnectedRef.current = isSocketConnected
+  connectToWebSocketRef.current = connectToWebSocket
   useEffect(() => {
     return () => {
       if (isPopupMode) {
@@ -980,6 +1124,8 @@ const DynamicVoiceChat = ({
       event.preventDefault()
       event.stopPropagation()
     }
+    // Held until this chat's MIP check-in has arrived (or the wait ended), so it comes first.
+    if (checkInHoldRef.current) return false
     // overrideText is used by quick-reply chips to send directly without touching textMessage
     const messageToSend = (overrideText ?? textMessage)?.trim() || ""
 
@@ -1001,6 +1147,15 @@ const DynamicVoiceChat = ({
       audioRef.current.currentTime = 0
     }
     if (!messageToSend) return false
+
+    // The leader is chatting now: the socket is theirs (normal idle handling), and this session
+    // needs no chat-open check any more (the backend sends a due check-in before this message).
+    checkInOnlySocketRef.current = false
+    checkInRecoveryRef.current += 1
+    checkInCheckedSessionRef.current = sessionId
+    if (checkInGateRef.current.session !== sessionId || checkInGateRef.current.status !== CHECK_IN_DONE) {
+      setCheckInGateFor(sessionId, CHECK_IN_DONE)
+    }
 
     const chat_history = handleMessagesForUser(messageToSend)
     const userMsgCount = chat_history.filter(chat => chat.source === "user").length
@@ -1064,10 +1219,70 @@ const DynamicVoiceChat = ({
     return true
   }
 
+  // The request carried by a "Start a new chat" tap (resetChat with carryText): once the new chat is
+  // ready (intro shown, nothing sent yet), it goes out as its first message, exactly once. The entry is
+  // removed before sending, so a reload can't send it again; one that is too old is dropped unsent, and
+  // one for another chat waits for that chat until it gets too old.
+  useEffect(() => {
+    if (isPopupMode || !sessionId || newChatCarrySentRef.current) return
+    let carry = null
+    try {
+      carry = JSON.parse(sessionStorage.getItem(NEW_CHAT_CARRY_STORAGE_KEY) || "null")
+    } catch {
+      sessionStorage.removeItem(NEW_CHAT_CARRY_STORAGE_KEY)
+      return
+    }
+    if (!carry) return
+    const text = typeof carry.text === "string" ? carry.text.trim() : ""
+    if (!text || !(Date.now() - Number(carry.at) < NEW_CHAT_CARRY_MAX_AGE_MS)) {
+      sessionStorage.removeItem(NEW_CHAT_CARRY_STORAGE_KEY)
+      return
+    }
+    if (carry.session !== sessionId) return
+    const ready =
+      !!flowInfo && !!accessToken && isTokenValidated && !isLoading && !isInitialising &&
+      (!!introMessageData || !!introMessage)
+    if (!ready) return
+    sessionStorage.removeItem(NEW_CHAT_CARRY_STORAGE_KEY)
+    newChatCarrySentRef.current = true
+    if (filteredChatHistory?.some(chat => chat?.source === CHAT_SOURCE.USER)) return
+    handleSendMessage(null, text)
+      .then(sent => {
+        if (!sent) setTextMessage(text)
+      })
+      .catch(error => {
+        console.error("[newChat] Could not send the carried request:", error)
+        setTextMessage(text)
+      })
+  }, [isPopupMode, sessionId, flowInfo, accessToken, isTokenValidated, isLoading, isInitialising, introMessageData, introMessage, filteredChatHistory])
+
   // ========================================================================
   // SECTION: Message & Chat Handling Callbacks
   // These callbacks manage sending messages and fetching chat history
   // ========================================================================
+
+  /**
+   * One full history request for this chat: its messages as { sentence, chatHistory } items, sorted by
+   * id, without the intro. Also keeps the check-in hint. With `requireList`, an answer without a
+   * message list throws instead of counting as an empty chat. Callers drop the items when another chat
+   * was opened meanwhile (the history in the store is the open chat's). `signal` cancels the request; a
+   * cancelled one always throws and keeps no hint.
+   */
+  async function fetchChatFromServer(requireList = false, signal) {
+    const freshData = await getChatsFromDB(sessionId, {}, signal)
+    if (signal?.aborted) throw new Error("The chat history request was cancelled")
+    if (sessionIdRef.current === sessionId) {
+      checkInHintRef.current = {
+        session: sessionId,
+        due: freshData?.[MIP_CHECK_IN_DUE_KEY] === true,
+        latestId: freshData?.[MIP_LATEST_MESSAGE_ID_KEY] ?? null,
+      }
+    }
+    if (requireList && !Array.isArray(freshData?.results)) throw new Error("The chat history answer has no message list")
+    const sortedResult = quickSort(Array.isArray(freshData?.results) ? freshData.results : [], compareById)
+    return sortedResult.map(chat => transformChatMessage(chat, introMessage)).filter(Boolean)
+  }
+  fetchChatFromServerRef.current = fetchChatFromServer
 
   /**
    * Fetches company chat history for the current session
@@ -1108,8 +1323,10 @@ const DynamicVoiceChat = ({
       }
 
       try {
-        const freshData = await getChatsFromDB(sessionId)
-        const sortedResult = quickSort(Array.isArray(freshData?.results) ? freshData.results : [], compareById)
+        const session = sessionId
+        const chatItems = await fetchChatFromServer()
+        // Another chat was opened while this answer was on its way: the store now holds that chat.
+        if (sessionIdRef.current !== session) return
         const intro_message = introMessage
 
         // Collect all new sentences and chat history items
@@ -1138,12 +1355,7 @@ const DynamicVoiceChat = ({
         }
 
         // Process all chat messages
-        sortedResult.forEach(chat => {
-          const transformed = transformChatMessage(chat, intro_message)
-          if (!transformed) {
-            return // Skip duplicates
-          }
-
+        chatItems.forEach(transformed => {
           // Only add if not already in chat history
           if (!existingChatIds.has(transformed.chatHistory.updated_at)) {
             newSentences.push(transformed.sentence)
@@ -1186,6 +1398,199 @@ const DynamicVoiceChat = ({
       }
     }
   }, [introMessage, sessionId])
+
+  // ========================================================================
+  // SECTION: MIP check-ins sent when a chat opens (backend BE-05)
+  // ========================================================================
+
+  /**
+   * Reloads this chat's messages from the server. The chat stays as it is until the answer is in, and
+   * stays when the request fails; then its messages are swapped in one step (other flows' messages and
+   * the intro stay, check-ins that came meanwhile are kept once). If the leader sent or a reply came
+   * during the request, what is shown is kept (utils/checkInOrder.js replaceChatMessages).
+   * Returns true when the server's messages were accepted and written to the chat history (it doesn't
+   * wait for the screen to update), false when the chat was left as it is. Once `signal` is aborted
+   * (timeout, session change) it changes nothing any more, also when the answer still comes.
+   */
+  async function reloadChatFromServer(signal) {
+    const session = sessionIdRef.current
+    const before = getChatHistory()
+    try {
+      const items = await fetchChatFromServerRef.current(true, signal)
+      if (sessionIdRef.current !== session) return false
+      const next = replaceChatMessages({
+        before,
+        current: getChatHistory(),
+        serverMessages: items.map(item => item.chatHistory),
+        belongsToFlow: msg => msgBelongsToFlow(msg, storageFlow),
+        keepInChat: msg => String(msg.updated_at).startsWith(CHAT_SPECIAL_IDS.INTRO_MSG),
+        shownUpToId: checkInShownUpToRef.current.session === session ? checkInShownUpToRef.current.id : 0,
+      })
+      if (!next) return false
+      setChatHistory(next)
+      const shownBefore = new Set(before.map(msg => msg.updated_at))
+      const newSentences = items.filter(item => !shownBefore.has(item.chatHistory.updated_at)).map(item => item.sentence)
+      if (newSentences.length > 0) setSentences(prev => [...prev, ...newSentences])
+      return true
+    } catch (error) {
+      if (!signal?.aborted) console.error("Error reloading the chat from the server:", error)
+      return false
+    } finally {
+      // Not for a cancelled or old request: the loader then belongs to the chat opened since.
+      if (accessToken && !signal?.aborted && sessionIdRef.current === session) setIsLoading(false)
+    }
+  }
+
+  /** One-row history request: is a check-in due, and the chat's newest message id. null on error or timeout. */
+  function probeCheckIn(session) {
+    const probe = getChatsFromDB(session, { limit: 1 })
+      .then(data => ({
+        session,
+        due: data?.[MIP_CHECK_IN_DUE_KEY] === true,
+        latestId: data?.[MIP_LATEST_MESSAGE_ID_KEY] ?? null,
+      }))
+      .catch(error => {
+        console.error("Error checking for a due MIP check-in:", error)
+        return null
+      })
+    const timeout = new Promise(resolve => setTimeout(() => resolve(null), MIP_CHECK_IN_PROBE_TIMEOUT_MS))
+    return Promise.race([probe, timeout])
+  }
+
+  // After the wait ended without the check-in (timer, closed socket, fewer frames than the done
+  // frame's count, or count 0 while one was due): after each delay, if the server has a newer
+  // message than this page shows, load the chat again. If that reload left the chat as it was (it
+  // failed, or a newer message came meanwhile), the next delay tries again. Stops when a reload is
+  // applied, the leader sends or the session changes.
+  recoverMissedCheckInRef.current = async (session, delays) => {
+    const run = ++checkInRecoveryRef.current
+    const stillWanted = () => checkInRecoveryRef.current === run && sessionIdRef.current === session
+    const recovery = new AbortController()
+    checkInAbortRef.current = recovery
+    try {
+      for (const delay of delays) {
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+        if (!stillWanted()) return
+        const hint = await probeCheckIn(session)
+        if (!hint || !stillWanted()) continue
+        if (hint.latestId && hint.latestId > newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow))) {
+          if (await reloadChatFromServer(recovery.signal)) return
+        }
+      }
+    } catch (error) {
+      console.error("Error loading a missed MIP check-in:", error)
+    }
+  }
+
+  // A check-in frame from the socket (see onWebSocketMessage).
+  handleCheckInFrameRef.current = message => {
+    checkInFramesRef.current += 1
+    const currentHistory = getChatHistory()
+    // Unique, also for frames in the same millisecond: the bubble's backend id is set by this id below.
+    let tempId = Math.max(Date.now(), lastCheckInTempIdRef.current + 1)
+    while (currentHistory.some(msg => msg?.updated_at === tempId)) tempId += 1
+    lastCheckInTempIdRef.current = tempId
+    const checkIn = createMessage({
+      msg: message?.msg || "",
+      source: CHAT_SOURCE.BOT,
+      received: true,
+      updated_at: tempId,
+      flowType: storageFlow,
+    })
+    checkIn.extra_content = message.extra_content
+    const shownUpTo = checkInShownUpToRef.current.session === sessionIdRef.current ? checkInShownUpToRef.current.id : 0
+    const placed = placeCheckIn(currentHistory, checkIn, msg => msgBelongsToFlow(msg, storageFlow), shownUpTo)
+    if (placed === currentHistory) return   // the same check-in is already shown
+    setChatHistory(placed)
+
+    // Read aloud like a reply (only with the speaker on). A reply that is streaming keeps the last
+    // sentence, because its chunks are appended to the last one; the check-in then isn't read.
+    const replyStreaming = !!streamingBotMessageRef.current
+    setSentences(prev => {
+      const entry = { message: checkIn.msg, source: CHAT_SOURCE.BOT, isNarrated: replyStreaming, id: tempId }
+      return replyStreaming ? [...prev.slice(0, -1), entry, ...prev.slice(-1)] : [...prev, entry]
+    })
+    if (!replyStreaming) {
+      setStrandStep(message?.step)
+      hasStreamedRef.current = true
+      setIsStreamingComplete(true)
+    }
+    handleScrollToView()
+
+    // Its backend id (feedback, chips), as for a reply: the newest bot row carrying this check-in.
+    const session = sessionIdRef.current
+    const { check_in: checkInCode, mip_ids: mipIds } = message.extra_content
+    setTimeout(async () => {
+      try {
+        if (sessionIdRef.current !== session) return
+        const freshData = await getChatsFromDB(session)
+        const rows = Array.isArray(freshData?.results) ? freshData.results : []
+        const row = [...rows].reverse().find(
+          chat =>
+            (chat?.sender?.id === 1 || chat?.role === CHAT_SOURCE.BOT) &&
+            chat?.other_params?.extra_content?.check_in === checkInCode &&
+            JSON.stringify(chat?.other_params?.extra_content?.mip_ids ?? []) === JSON.stringify(mipIds ?? [])
+        )
+        if (!row?.id || sessionIdRef.current !== session) return
+        const history = getChatHistory()
+        const index = history.findIndex(chat => chat?.updated_at === tempId)
+        if (index === -1) return
+        const updated = [...history]
+        updated[index] = { ...updated[index], updated_at: row.id }
+        setChatHistory(updated)
+      } catch (error) {
+        console.error("Error fetching the MIP check-in's DB id:", error)
+      }
+    }, 600)
+  }
+
+  // Once per session, when an existing chat is shown: is a check-in due? The answer comes with a
+  // full history load; a chat restored from this browser asks with a one-row request (and loads
+  // the chat again if the server has newer messages). If one is due, open the socket and wait.
+  // The composer is held from here on, so the 30 s limit also starts here and is never restarted: when
+  // it is reached, whatever step is running is dropped and the composer is released.
+  useEffect(() => {
+    if (!checkInEligible || checkInCheckedSessionRef.current === sessionId) return
+    checkInCheckedSessionRef.current = sessionId
+    const session = sessionId
+    const check = new AbortController()
+    checkInAbortRef.current = check
+    const stopped = () => check.signal.aborted || sessionIdRef.current !== session
+    const noteShownUpTo = () => {
+      checkInShownUpToRef.current = { session, id: newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow)) }
+    }
+    clearTimeout(checkInTimerRef.current)
+    checkInTimerRef.current = setTimeout(() => {
+      check.abort()
+      if (checkInGateRef.current.session !== session) noteShownUpTo()   // not noted yet: still asking the server
+      finishCheckInWait(CHECK_IN_RECOVER_NOW, session)
+    }, MIP_CHECK_IN_PENDING_TIMEOUT_MS)
+    ;(async () => {
+      let hint = checkInHintRef.current?.session === session ? checkInHintRef.current : null
+      checkInHintRef.current = null
+      if (!hint) {
+        hint = await probeCheckIn(session)
+        if (stopped()) return
+        if (hint?.latestId && hint.latestId > newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow))) {
+          await reloadChatFromServer(check.signal)
+          if (stopped()) return
+          if (checkInHintRef.current?.session === session) hint = checkInHintRef.current
+          checkInHintRef.current = null
+        }
+      }
+      if (checkInGateRef.current.session === session && checkInGateRef.current.status === CHECK_IN_DONE) return
+      noteShownUpTo()
+      if (!hint?.due || isSocketConnectedRef.current) {
+        finishCheckInWait(null, session)
+        return
+      }
+      checkInOnlySocketRef.current = true
+      checkInFramesRef.current = 0
+      setCheckInGateFor(session, CHECK_IN_PENDING)
+      connectToWebSocketRef.current()
+    })()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkInEligible, sessionId])
 
   /**
    * Handles chat session button clicks from sidebar
@@ -1794,7 +2199,11 @@ const DynamicVoiceChat = ({
     }
   }
 
-  async function resetChat(e) {
+  /**
+   * Opens a new chat. `carryText` (the "Start a new chat" button) is kept in sessionStorage for the new
+   * session, because this reloads the page, and is sent there once as the first message.
+   */
+  async function resetChat(e, { carryText } = {}) {
     if (e) {
       e.preventDefault()
     }
@@ -1819,6 +2228,7 @@ const DynamicVoiceChat = ({
     }
     pendingNewChatRef.current = false
 
+    clearCheckInPending()
     disconnectFromWebSocket()
     setIsLoading(true)
     removeChatHistory()
@@ -1834,6 +2244,16 @@ const DynamicVoiceChat = ({
       console.error("[resetChat] Failed to generate new session ID:", session)
       setIsLoading(false)
       return
+    }
+    if (carryText) {
+      try {
+        sessionStorage.setItem(
+          NEW_CHAT_CARRY_STORAGE_KEY,
+          JSON.stringify({ session: session.sessionid, text: carryText, at: Date.now() })
+        )
+      } catch (error) {
+        console.error("[resetChat] Could not keep the request for the new chat:", error)
+      }
     }
     setSessionId(session.sessionid)
     if (!isPopupMode) navigate(buildDeepLinkPath(session.sessionid), { replace: true })
@@ -2350,6 +2770,7 @@ const DynamicVoiceChat = ({
       return
     }
     stopAllAudio()
+    clearCheckInPending()
     disconnectFromWebSocket()
     setSessionId(selectedSessionId)
     setChatHistory([])
@@ -2509,7 +2930,7 @@ const DynamicVoiceChat = ({
           {!showHomepage && (
             <ul className="div34">
               {filteredChatHistory &&
-                filteredChatHistory?.filter(chat => !String(chat.updated_at).startsWith("intro_msg_id"))?.map((chat, i) => (
+                visibleChatHistory.map((chat, i) => (
                   <li key={i} className={`div34 div35 label1`}>
                     <div className={`div36 ${chat?.source === "user" && "div37"}`}>
                       <ChatMessage
@@ -2533,6 +2954,32 @@ const DynamicVoiceChat = ({
                         chatId={chat?.updated_at}
                       />
                     </div>
+                    {chat?.source === CHAT_SOURCE.BOT &&
+                    chat?.extra_content?.action?.type === CHAT_ACTION_NEW_CHAT &&
+                    isStreamingComplete &&
+                    i === visibleChatHistory.length - 1 ? (
+                      <div style={{ marginTop: "8px", marginLeft: "44px" }}>
+                        <button
+                          type="button"
+                          className="chat-message-action-btn"
+                          disabled={isNewChatActionStarting || isFetchingData || hasStartedRecording}
+                          onClick={async () => {
+                            if (newChatActionLockRef.current || checkIsOffline()) return
+                            newChatActionLockRef.current = true
+                            setIsNewChatActionStarting(true)
+                            try {
+                              await resetChat(null, { carryText: chat.extra_content.action.carry_text })
+                            } finally {
+                              newChatActionLockRef.current = false
+                              setIsNewChatActionStarting(false)
+                            }
+                          }}
+                        >
+                          <FiPlus aria-hidden="true" style={{ fontSize: "14px" }} />
+                          <span>{t("startNewChatButton")}</span>
+                        </button>
+                      </div>
+                    ) : null}
                     {chat?.extra_content?.download && (chat.extra_content.download.pdf_url || chat.extra_content.download.docx_url) ? (
                       <div style={{ marginTop: "6px", marginLeft: "44px" }}>
                         <div style={{ display: "flex", gap: "8px" }}>
@@ -2618,7 +3065,7 @@ const DynamicVoiceChat = ({
           {!showHomepage && (() => {
             const filteredHistory = filteredChatHistory?.filter(chat => !String(chat.updated_at).startsWith("intro_msg_id")) ?? []
             const lastChat = filteredHistory[filteredHistory.length - 1]
-            return lastChat?.source === "user" ? (
+            return lastChat?.source === "user" || isCheckInPending ? (
               <div className="replying-indicator" role="status" aria-live="polite">
                 <span className="replying-text">{t("replyMsg")}</span>
               </div>
@@ -2715,7 +3162,7 @@ const DynamicVoiceChat = ({
             onSubmit={event => {
               if (event) event.preventDefault()
               if (checkIsOffline()) return
-              if (!hasStartedListening && !isFetchingData) {
+              if (!hasStartedListening && !isFetchingData && !checkInHold) {
                 handleSendMessage(event)
               }
             }}
@@ -2727,6 +3174,9 @@ const DynamicVoiceChat = ({
                 or after reload), chips must never be shown. */}
             {(() => {
               const history = filteredChatHistory ?? []
+
+              // Held until this chat's MIP check-in has arrived (it brings its own chips).
+              if (checkInHold) return null
 
               // If socket is connected and bot streaming is underway, don't show chips
               if (isSocketConnected && !isStreamingComplete) return null
@@ -2796,7 +3246,7 @@ const DynamicVoiceChat = ({
                     startRecording()
                   }
                 }}
-                disabled={isFetchingData}
+                disabled={isFetchingData || (checkInHold && !hasStartedRecording)}
                 className={`button-7 sm:mr-[1.3rem] mr-[0.8rem] ${hasStartedRecording ? "button-8" : "button-9"}`}
               >
                 {hasStartedRecording ? <FaRegStopCircle /> : <FaMicrophone />}
@@ -2818,7 +3268,7 @@ const DynamicVoiceChat = ({
                 name="message-box"
                 value={textMessage}
                 autoFocus={false}
-                disabled={hasStartedRecording || isFetchingData || (isSimpleBot === false && strandStep >= stateMachineLength)}
+                disabled={hasStartedRecording || isFetchingData || checkInHold || (isSimpleBot === false && strandStep >= stateMachineLength)}
                 ref={textAreaCallbackRef}
                 enterKeyHint="enter"
                 onInput={e => {
@@ -2861,7 +3311,7 @@ const DynamicVoiceChat = ({
               <div className="button-container">
                 <button
                   type={isOffline ? "button" : "submit"}
-                  disabled={hasStartedRecording || isFetchingData}
+                  disabled={hasStartedRecording || isFetchingData || checkInHold}
                   onClick={e => {
                     if (checkIsOffline()) {
                       e.preventDefault()
