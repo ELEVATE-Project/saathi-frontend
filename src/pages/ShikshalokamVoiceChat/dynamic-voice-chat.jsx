@@ -796,7 +796,8 @@ const DynamicVoiceChat = ({
         streamingBotMessageRef.current = null
 
         const targetTempId = streamedMsg?.id
-        const targetSessionId = sessionId
+        // The saved row id the backend sends in the frame that ends the message
+        const savedId = Number.isInteger(message?.chat_id) && message.chat_id > 0 ? message.chat_id : null
 
         // The chat's MIP tag in the sidebar (backend services/mip/indicator.py).
         // Live socket messages only: reloaded history never applies it, so after a reload
@@ -819,13 +820,23 @@ const DynamicVoiceChat = ({
           const currentHistory = getChatHistory()
           const flowHistory = currentHistory.filter(msg => msgBelongsToFlow(msg, storageFlow))
           const lastEntry = flowHistory[flowHistory.length - 1]
-          const isReplayDuplicate = lastEntry?.source === "bot" && lastEntry?.msg === streamedMsg.text
-          if (!isReplayDuplicate) {
+          // With a saved id the id says whether it is a replay; the text check is only for frames without one.
+          const isReplayDuplicate = savedId === null && lastEntry?.source === "bot" && lastEntry?.msg === streamedMsg.text
+          const savedIndex = savedId === null ? -1 : currentHistory.findIndex(msg => msg?.updated_at === savedId)
+          if (savedIndex !== -1) {
+            // Already shown (a reload brought the row first). Keep the frame's chips/sources: a streamed
+            // reply's row doesn't store them.
+            if (message?.extra_content && !currentHistory[savedIndex].extra_content) {
+              const updated = [...currentHistory]
+              updated[savedIndex] = { ...updated[savedIndex], extra_content: message.extra_content }
+              setChatHistory(updated)
+            }
+          } else if (!isReplayDuplicate) {
             const botMessage = createMessage({
               msg: streamedMsg.text,
               source: "bot",
               received: true,
-              updated_at: targetTempId,
+              updated_at: savedId ?? targetTempId,
               flowType: storageFlow,
             })
             if (message?.extra_content) {
@@ -835,37 +846,8 @@ const DynamicVoiceChat = ({
           }
         }
 
-        // Fetch DB companychat id for the session to ensure companyChatId is updated with the real DB record id
-        if (targetSessionId && targetTempId) {
-          setTimeout(async () => {
-            try {
-              if (useChatStorage.getState().sessionId !== targetSessionId) return
-              const freshData = await getChatsFromDB(targetSessionId)
-              const results = Array.isArray(freshData?.results) ? freshData.results : (Array.isArray(freshData) ? freshData : [])
-              if (results.length > 0) {
-                const sorted = quickSort(results, compareById)
-                const lastBotDbChat = [...sorted].reverse().find(c => c?.sender?.id === 1 || c?.role === CHAT_SOURCE.BOT)
-                if (lastBotDbChat && lastBotDbChat.id) {
-                  if (useChatStorage.getState().sessionId !== targetSessionId) return
-                  const currentHistory = getChatHistory()
-                  if (Array.isArray(currentHistory) && currentHistory.length > 0) {
-                    const targetIndex = currentHistory.findIndex(c => c?.updated_at === targetTempId)
-                    if (targetIndex !== -1) {
-                      const updated = [...currentHistory]
-                      updated[targetIndex] = {
-                        ...updated[targetIndex],
-                        updated_at: lastBotDbChat.id,
-                      }
-                      setChatHistory(updated)
-                    }
-                  }
-                }
-              }
-            } catch (err) {
-              console.error("Error fetching companychat DB id:", err)
-            }
-          }, 600)
-        }
+        // The bubble's id comes from the frame (savedId). Guessing "the newest bot row" from the DB would
+        // label consecutive messages with the wrong row.
 
         if (isPopupMode && message?.extra_content?.profile_extracted === true) {
           completeProfileExtraction()
@@ -1490,11 +1472,14 @@ const DynamicVoiceChat = ({
     let tempId = Math.max(Date.now(), lastCheckInTempIdRef.current + 1)
     while (currentHistory.some(msg => msg?.updated_at === tempId)) tempId += 1
     lastCheckInTempIdRef.current = tempId
+    // The saved row id sent in the frame: with it the bubble has its real id at once (and placeCheckIn
+    // skips a check-in already on screen). Without it, it keeps the temporary id and looks it up below.
+    const savedId = Number.isInteger(message?.chat_id) && message.chat_id > 0 ? message.chat_id : null
     const checkIn = createMessage({
       msg: message?.msg || "",
       source: CHAT_SOURCE.BOT,
       received: true,
-      updated_at: tempId,
+      updated_at: savedId ?? tempId,
       flowType: storageFlow,
     })
     checkIn.extra_content = message.extra_content
@@ -1516,6 +1501,8 @@ const DynamicVoiceChat = ({
       setIsStreamingComplete(true)
     }
     handleScrollToView()
+
+    if (savedId !== null) return
 
     // Its backend id (feedback, chips), as for a reply: the newest bot row carrying this check-in.
     const session = sessionIdRef.current
