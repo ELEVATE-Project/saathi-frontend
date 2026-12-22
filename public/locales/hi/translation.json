@@ -50,6 +50,7 @@
     "save": "सहेजें",
     "user": "उपयोगकर्ता",
     "profileUpdateFailed": "प्रोफ़ाइल अपडेट करने में विफल।",
+    "sessionValidationFailed": "आपके सत्र को सत्यापित नहीं किया जा सका। कृपया फिर से लॉग इन करें।",
     "profileFetchFailed": "प्रोफ़ाइल विवरण लोड करने में विफल। कृपया पुन: प्रयास करें।",
     "feedbackPositiveTitle": "सकारात्मक प्रतिक्रिया दें",
     "feedbackNegativeTitle": "नकारात्मक प्रतिक्रिया दें",

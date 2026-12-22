@@ -6,6 +6,7 @@ import { useEffect, useState, useCallback } from "react"
 import env from "../../utils/env"
 import { useLanguage } from "../../hooks/useLanguage"
 import { useMatch, useNavigate } from "react-router-dom"
+import { useTranslation } from "react-i18next"
 import { useSiteDataLocalStore, useSiteDataSessionStore, useUserDataLocalStore } from "store"
 import { useSiteStorage } from "hooks/useStorage"
 import Header from "../../components/Header"
@@ -20,6 +21,7 @@ import { setLanguage } from "../../i18n"
 
 function CommonHomePage() {
   const navigate = useNavigate()
+  const { t } = useTranslation()
   const isLanguageSelectionPage = !!useMatch(ROUTES.LANGUAGE_SELECTION)
   const { languageButtonSelect } = useLanguage()
   const sessionLanguage = useSiteDataSessionStore(state => state.chatLanguage)
@@ -79,7 +81,7 @@ function CommonHomePage() {
         if (cancelled) return
         console.error("[CommonHomePage] Token validation failed:", error)
         clearFromStorage()
-        showNotification({ message: "Unable to validate your session. Please log in again.", type: "error" })
+        showNotification({ message: t("sessionValidationFailed"), type: "error" })
       }
     })()
 
