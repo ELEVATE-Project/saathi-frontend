@@ -23,5 +23,6 @@ export const URL_PARAMS = {
   TASK_ID: "taskId",
   SESSION_ID: "sessionId",
   LANGUAGE: "language",
+  PREFERRED_LANGUAGE: "preferred_language",
   RE_ROUTE_URL: "rerouteUrl",
 }

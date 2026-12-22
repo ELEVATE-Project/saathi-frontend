@@ -130,7 +130,6 @@ const DynamicVoiceChat = ({
   const [seconds, setSeconds] = useState(0)
   const [sentences, setSentences] = useState([])
   const [shouldFetchIntro, setShouldFetchIntro] = useState(false)
-  const [ssoNavigationTriggered, setSsoNavigationTriggered] = useState(false)
   const [textMessage, setTextMessage] = useState("")
   const [downloadFileErrors, setDownloadFileErrors] = useState({})
   const [chatTitle, setChatTitle] = useState([])
@@ -180,7 +179,6 @@ const DynamicVoiceChat = ({
   const storeSessionId = useChatStorage()(state => state.sessionId)
   const sessionId = sessionOverride || storeSessionId
   const setChatLanguage = useSiteDataSessionStore(state => state.setChatLanguage)
-  const setHasSelectedLanguage = useSiteDataSessionStore(state => state.setHasSelectedLanguage)
   const setStorageFlow = useChatStorage()(state => state.setFlow)
   const setStrandStep = useChatDataSessionStore(state => state.setStrandStep)
   const showHomepageStore = useChatStorage()(state => state.showHomepage)
@@ -1330,21 +1328,10 @@ const DynamicVoiceChat = ({
   useEffect(() => {
     if (isPopupMode) return
 
-    const currentFlow = storageFlow
     const handleBack = () => {
       if (isLogoutNavigationRef.current) return
-      if (currentFlow) {
-        if (ssoNavigationTriggered && accessToken) {
-          navigate(-2)
-        } else {
-          navigateBack()
-        }
-      } else {
-        setLanguage(languageList[0].value)
-        setChatLanguage(languageList[0].value)
-        stopAllAudio()
-        navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
-      }
+      stopAllAudio()
+      navigate(ROUTES.LANGUAGE_SELECTION, { replace: true })
     }
 
     if (!window.history.state?.isCustom) {
@@ -1356,7 +1343,7 @@ const DynamicVoiceChat = ({
     return () => {
       window.removeEventListener("popstate", handleBack)
     }
-  }, [navigate, isPopupMode])
+  }, [navigate, isPopupMode, stopAllAudio])
 
   // ========================================================================
   // SECTION: Initial Configuration (Execution Order: 2 - On Mount & Specific Deps)
@@ -1749,12 +1736,6 @@ const DynamicVoiceChat = ({
     const minutes = Math.floor(secs / 60)
     const seconds = secs % 60
     return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-  }
-
-  const navigateBack = () => {
-    stopAllAudio()
-    setHasSelectedLanguage(false)
-    navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
   }
 
   async function downloadFileFromUrl(url, fileName, onError) {
@@ -2231,31 +2212,15 @@ const DynamicVoiceChat = ({
       }
 
     _userData = null // invalidate cache so next mount re-fetches fresh tokens from localStorage
-    // sessionStorage survives clearFromStorage (which only resets Zustand stores).
-    // Key is intentionally NOT removed — it must persist so that repeated login/logout
-    // cycles in the same tab always navigate back to the original first-home position.
-    // Deleting it caused window.history.length (which includes forward entries after
-    // backward navigation) to be captured as the new baseline, making stepsBack ≈ 0
-    // on the second logout.
-    const firstHomeHistoryLength = parseInt(sessionStorage.getItem("__first_home_history_length"), 10)
     clearFromStorage()
     isLogoutNavigationRef.current = true
-    if (Number.isFinite(firstHomeHistoryLength)) {
-      navigate(-(window.history.length - firstHomeHistoryLength))
-    } else {
-      navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
-    }
+    navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
     } catch (error) {
       if (error?.response?.status === 401) {
         _userData = null
-        const firstHomeHistoryLength = parseInt(sessionStorage.getItem("__first_home_history_length"), 10)
         clearFromStorage()
         isLogoutNavigationRef.current = true
-        if (Number.isFinite(firstHomeHistoryLength)) {
-          navigate(-(window.history.length - firstHomeHistoryLength))
-        } else {
-          navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
-        }
+        navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
       } else {
         const message = error?.response?.data?.message || error?.message || String(error)
         showNotification({ message, type: "error" })
