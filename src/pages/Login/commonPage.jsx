@@ -35,7 +35,7 @@ function CommonHomePage() {
   const chatLanguage = sessionLanguageSelected
     ? sessionLanguage
     : (savedLanguageSelected && accessToken ? savedLanguage : sessionLanguage)
-  const isTokenValidating = !!accessToken && validatedToken !== accessToken
+  const isTokenValidating = !!accessToken && !isLanguageSelectionPage && validatedToken !== accessToken
   const showLanding = !accessToken && !isLanguageSelectionPage
 
   useEffect(() => {
@@ -49,8 +49,10 @@ function CommonHomePage() {
     return () => window.removeEventListener("pageshow", handlePageShow)
   }, [])
 
-  // A saved token alone must never authorize navigation to chat.
+  // Language selection is available before authentication and does not need
+  // to revalidate an existing token. SSO validates users before entering chat.
   useEffect(() => {
+    if (isLanguageSelectionPage) return
     if (!accessToken) {
       setValidatedToken(null)
       return
@@ -82,7 +84,7 @@ function CommonHomePage() {
     })()
 
     return () => { cancelled = true }
-  }, [accessToken])
+  }, [accessToken, isLanguageSelectionPage])
 
   useEffect(() => {
     setLanguage(chatLanguage)
@@ -131,7 +133,7 @@ function CommonHomePage() {
     window.location.href = finalLoginUrl.toString()
   }, [accessToken, isTokenValidating, setPreviousUrl, navigate])
 
-  if (isTokenValidating || (accessToken && !isLanguageSelectionPage)) {
+  if (isTokenValidating || (accessToken && !isLanguageSelectionPage && hasSelectedLanguage)) {
     return <LoadingSpinner isVisible={true} />
   }
 
