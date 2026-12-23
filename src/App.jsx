@@ -23,7 +23,6 @@ export default App
 
 const routes = [
   { path: ROUTES.SHIKSHALOKAM_HOME_PAGE, element: <CommonHomePage /> },
-  { path: ROUTES.LANGUAGE_SELECTION, element: <CommonHomePage /> },
   { path: ROUTES.COMMON_CHAT, element: <ChatContainer /> },
   { path: ROUTES.SSO_FLOW, element: <SsoFlow /> },
   { path: ROUTES.NOT_FOUND, element: <NotFound /> },

@@ -94,8 +94,8 @@ function SsoFlow() {
           setTaskId(taskId)
 
           navigate(
-            selectedLanguage ? ROUTES.COMMON_CHAT : ROUTES.LANGUAGE_SELECTION,
-            { replace: true }
+            selectedLanguage ? ROUTES.COMMON_CHAT : ROUTES.SHIKSHALOKAM_HOME_PAGE,
+            { replace: true, state: { showLanguageSelection: !selectedLanguage } }
           )
         } else {
           clearFromStorage()

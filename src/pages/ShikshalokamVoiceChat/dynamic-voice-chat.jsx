@@ -1331,7 +1331,7 @@ const DynamicVoiceChat = ({
     const handleBack = () => {
       if (isLogoutNavigationRef.current) return
       stopAllAudio()
-      navigate(ROUTES.LANGUAGE_SELECTION, { replace: true })
+      navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true, state: { showLanguageSelection: true } })
     }
 
     if (!window.history.state?.isCustom) {

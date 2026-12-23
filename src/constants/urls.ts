@@ -25,4 +25,5 @@ export const URL_PARAMS = {
   LANGUAGE: "language",
   PREFERRED_LANGUAGE: "preferred_language",
   RE_ROUTE_URL: "rerouteUrl",
+  REDIRECT_URL: "redirectUrl",
 }
