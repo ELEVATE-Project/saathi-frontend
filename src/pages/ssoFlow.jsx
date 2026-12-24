@@ -4,11 +4,10 @@ import { BiLoader } from "react-icons/bi"
 import { clearFromStorage } from "../services/storage_service"
 import { getSessionDetailsApi } from "../api/endpoints/chat"
 import { DEFAULT_LANGUAGE, languageList } from "./ShikshalokamVoiceChat/enum"
-import { sessionFlowName } from "../constants/session"
 import { readElevateProfileApi } from "../api/endpoints/user"
 import { setLanguage } from "../i18n"
 import { URL_PARAMS } from "constants/urls"
-import { useChatDataLocalStore, useSiteDataLocalStore, useUserDataLocalStore } from "store"
+import { useChatDataLocalStore, useSiteDataLocalStore, useSiteDataSessionStore, useUserDataLocalStore } from "store"
 import { useEffect } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import ROUTES from "../url"
@@ -18,7 +17,7 @@ function SsoFlow() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
 
-  const { setChatLanguage, setHasSelectedLanguage, setSsoRerouteURL } = useSiteDataLocalStore.getState()
+  const { setSsoRerouteURL } = useSiteDataLocalStore.getState()
   const { setFlow, setSessionId, setIsNewChatOpen, setProjectId, setTaskId } = useChatDataLocalStore.getState()
   const { setFirstName, setCompanyName, setState, setAcceptedTnC, setAccessToken, setRefreshToken, setProfileId } = useUserDataLocalStore.getState()
 
@@ -29,57 +28,63 @@ function SsoFlow() {
       const projectId = searchParams.get(URL_PARAMS.PROJECT_ID)
       const taskId = searchParams.get(URL_PARAMS.TASK_ID)
       const sessionId = searchParams.get(URL_PARAMS.SESSION_ID)
-      const languagePassed = searchParams.get(URL_PARAMS.LANGUAGE)
+      // Capture the pre-login choice before clearFromStorage resets both stores.
+      const sessionSite = useSiteDataSessionStore.getState()
+      const savedSite = useSiteDataLocalStore.getState()
+      const selectedLanguage = [
+        searchParams.get(URL_PARAMS.PREFERRED_LANGUAGE),
+        searchParams.get(URL_PARAMS.LANGUAGE),
+        sessionSite.hasSelectedLanguage && sessionSite.chatLanguage,
+        savedSite.hasSelectedLanguage && savedSite.chatLanguage,
+      ].find(value => languageList.some(language => language.value === value))
       let rerouteRaw = searchParams.get(URL_PARAMS.RE_ROUTE_URL) || ""
       if (rerouteRaw.startsWith('"') && rerouteRaw.endsWith('"')) {
         rerouteRaw = rerouteRaw.slice(1, -1)
       }
 
       if (env.AUTH_METHOD() === "url" && (!accessToken || accessToken === "")) {
-        navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true });
+        navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
         return
       }
 
-     let data
-     try {
+      let data
+      try {
         data = await readElevateProfileApi(accessToken)
-      } 
-      catch (error) {
+      } catch (error) {
         console.error("[SsoFlow] readElevateProfileApi failed:", error)
         clearFromStorage()
         navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
         return
-     }
+      }
 
       if (data) {
         const profile_details = data?.profile_details
         if (profile_details) {
           clearFromStorage()
-          setLanguage(DEFAULT_LANGUAGE)
-          setChatLanguage(DEFAULT_LANGUAGE)
+          const chatLanguage = selectedLanguage || (
+            languageList.some(language => language.value === profile_details.route)
+              ? profile_details.route
+              : DEFAULT_LANGUAGE
+          )
+          for (const store of [useSiteDataSessionStore, useSiteDataLocalStore]) {
+            store.getState().setChatLanguage(chatLanguage)
+            store.getState().setHasSelectedLanguage(!!selectedLanguage)
+          }
+          setLanguage(chatLanguage)
           if (sessionId && sessionId !== "" && sessionId !== "null") {
             setSessionId(sessionId)
           } else {
-            let session = await getSessionDetailsApi()
+            const session = await getSessionDetailsApi()
             if (session?.sessionid) {
-            setSessionId(session.sessionid)
+              setSessionId(session.sessionid)
             }
           }
-          if (languagePassed && languagePassed !== "" && languagePassed !== "null" && languageList.some(l => l.value === languagePassed)) {
-            setHasSelectedLanguage(true)
-            setChatLanguage(languagePassed)
-            setLanguage(languagePassed)
-          } else if (profile_details.route) {
-            setChatLanguage(profile_details.route)
-            setLanguage(profile_details.route)
-          }
-
           setSsoRerouteURL(rerouteRaw)
           setFirstName(profile_details.first_name)
           setCompanyName(profile_details.company)
           setState(profile_details.state)
           setFlow(env.FLOW_NAME())
-          const hasAcc = profile_details.has_accepted_tnc;
+          const hasAcc = profile_details.has_accepted_tnc
           setAcceptedTnC(typeof hasAcc === "string" ? hasAcc : "ONGOING")
           setAccessToken(env.AUTH_METHOD() === "url" ? accessToken : true)
           if (refreshToken) setRefreshToken(refreshToken)
@@ -88,13 +93,10 @@ function SsoFlow() {
           setProjectId(projectId)
           setTaskId(taskId)
 
-          const params = new URLSearchParams()
-          if (languagePassed && languagePassed !== "" && languagePassed !== "null" && languageList.some(l => l.value === languagePassed)) {
-            params.append("language", languagePassed)
-          }
-          const queryString = params.toString()
-          const navigationPath = queryString ? `${ROUTES.SHIKSHALOKAM_HOME_PAGE}?${queryString}` : ROUTES.SHIKSHALOKAM_HOME_PAGE
-          navigate(navigationPath, { replace: true })
+          navigate(
+            selectedLanguage ? ROUTES.COMMON_CHAT : ROUTES.SHIKSHALOKAM_HOME_PAGE,
+            { replace: true, state: { showLanguageSelection: !selectedLanguage } }
+          )
         } else {
           clearFromStorage()
           navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })

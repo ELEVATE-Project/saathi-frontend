@@ -50,6 +50,7 @@
     "save": "Save",
     "user": "User",
     "profileUpdateFailed": "Profile update failed.",
+    "sessionValidationFailed": "Unable to validate your session. Please log in again.",
     "profileFetchFailed": "Failed to load profile details. Please try again.",
     "feedbackPositiveTitle": "Give positive feedback",
     "feedbackNegativeTitle": "Give negative feedback",

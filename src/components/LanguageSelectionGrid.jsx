@@ -9,9 +9,8 @@ import { useQuery } from "@tanstack/react-query"
 import { useSiteDataSessionStore } from "store"
 import ROUTES from "../url"
 import { env } from "utils/env"
-import { validateSession } from "../utils/session"
 
-const LanguageSelectionGrid = () => {
+const LanguageSelectionGrid = ({ onSelect }) => {
   const navigate = useNavigate()
 
   const setChatLanguage = useSiteDataSessionStore(state => state.setChatLanguage)
@@ -41,16 +40,10 @@ const LanguageSelectionGrid = () => {
     }
   }, [flowLanguagesError, isFlowLanguagesError])
 
-  const handleLanguageClick = async langValue => {
-    try {
-      const session = await validateSession()
-      if (!session) return
-    } catch (error) {
-      console.error("[LanguageSelectionGrid] Session validation failed:", error)
-      return
-    }
+  const handleLanguageClick = langValue => {
     setChatLanguage(langValue)
     setHasSelectedLanguage(true)
+    onSelect?.(langValue)
   }
 
   return (
