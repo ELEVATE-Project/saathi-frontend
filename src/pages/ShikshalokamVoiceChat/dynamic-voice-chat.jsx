@@ -527,6 +527,8 @@ const DynamicVoiceChat = ({
   const { stopAllAudio, audioRef } = useAudio()
   const ttsAbortRef = useRef(null)
   const ttsDisabledRef = useRef(false)
+  // A check-in bubble's temporary id → its row id, once the lookup finds it (audio already on its way keeps the old id).
+  const bubbleIdRemapRef = useRef(new Map())
   const wsSystemErrorRef = useRef(false)
   const resetReconnectCountRef = useRef(() => {})
   const markIntentionalCloseRef = useRef(() => {})
@@ -816,6 +818,8 @@ const DynamicVoiceChat = ({
         // TTS runs. This decouples UI display from the audio pipeline entirely.
         // Guard against replay duplicates (iOS reconnect): skip if a bot message
         // with identical text already exists in recent history.
+        // The id of the bubble showing this message, for its speaker icon while the message is read aloud.
+        let bubbleId = null
         if (streamedMsg && !(isPopupMode && message?.extra_content?.profile_extracted === true)) {
           const currentHistory = getChatHistory()
           const flowHistory = currentHistory.filter(msg => msgBelongsToFlow(msg, storageFlow))
@@ -823,6 +827,7 @@ const DynamicVoiceChat = ({
           // With a saved id the id says whether it is a replay; the text check is only for frames without one.
           const isReplayDuplicate = savedId === null && lastEntry?.source === "bot" && lastEntry?.msg === streamedMsg.text
           const savedIndex = savedId === null ? -1 : currentHistory.findIndex(msg => msg?.updated_at === savedId)
+          bubbleId = isReplayDuplicate ? lastEntry.updated_at : savedId ?? targetTempId
           if (savedIndex !== -1) {
             // Already shown (a reload brought the row first). Keep the frame's chips/sources: a streamed
             // reply's row doesn't store them.
@@ -844,6 +849,15 @@ const DynamicVoiceChat = ({
             }
             setChatHistory([...currentHistory, botMessage])
           }
+        }
+        // Tag this message's sentence (the last one) with its bubble, so the bubble shows as playing if the
+        // queue reads it aloud. A sentence already tagged belongs to another message and is left alone.
+        if (bubbleId != null) {
+          setSentences(prev => {
+            const last = prev[prev.length - 1]
+            if (last?.source !== "bot" || last.bubbleId != null) return prev
+            return [...prev.slice(0, -1), { ...last, bubbleId }]
+          })
         }
 
         // The bubble's id comes from the frame (savedId). Guessing "the newest bot row" from the DB would
@@ -1492,7 +1506,7 @@ const DynamicVoiceChat = ({
     // sentence, because its chunks are appended to the last one; the check-in then isn't read.
     const replyStreaming = !!streamingBotMessageRef.current
     setSentences(prev => {
-      const entry = { message: checkIn.msg, source: CHAT_SOURCE.BOT, isNarrated: replyStreaming, id: tempId }
+      const entry = { message: checkIn.msg, source: CHAT_SOURCE.BOT, isNarrated: replyStreaming, id: tempId, bubbleId: checkIn.updated_at }
       return replyStreaming ? [...prev.slice(0, -1), entry, ...prev.slice(-1)] : [...prev, entry]
     })
     if (!replyStreaming) {
@@ -1525,6 +1539,10 @@ const DynamicVoiceChat = ({
         const updated = [...history]
         updated[index] = { ...updated[index], updated_at: row.id }
         setChatHistory(updated)
+        // Keep its speaker icon on the bubble under the new id: queued sentence, icon now, audio still loading.
+        bubbleIdRemapRef.current.set(tempId, row.id)
+        setSentences(prev => prev.map(s => (s.bubbleId === tempId ? { ...s, bubbleId: row.id } : s)))
+        setHasOverRideId(prev => (prev === tempId ? row.id : prev))
       } catch (error) {
         console.error("Error fetching the MIP check-in's DB id:", error)
       }
@@ -2147,7 +2165,7 @@ const DynamicVoiceChat = ({
     let hasUnnarratedMessages = !!unnarratedMessages?.length
     let sourceLanguage = languageToUse
     if (isNextAllowed && hasUnnarratedMessages && !isLoading && flowInfo) {
-      handleAI4BharatTTSRequest(unnarratedMessages[0].message, unnarratedMessages[0].id, sourceLanguage)
+      handleAI4BharatTTSRequest(unnarratedMessages[0].message, unnarratedMessages[0].id, sourceLanguage, unnarratedMessages[0].bubbleId)
     }
 
     return () => {}
@@ -2304,7 +2322,8 @@ const DynamicVoiceChat = ({
     handleScrollToView("smooth")
   }
 
-  const handleAI4BharatTTSRequest = async (text, id, sourceLanguage) => {
+  // bubbleId: the bubble this sentence belongs to; it shows the active speaker icon while the audio plays.
+  const handleAI4BharatTTSRequest = async (text, id, sourceLanguage, bubbleId) => {
     try {
       if (!botRoute) return
 
@@ -2378,6 +2397,7 @@ const DynamicVoiceChat = ({
 
         audio.onplay = () => {
           setIsNextAllowed(false)
+          if (bubbleId != null) setHasOverRideId(bubbleIdRemapRef.current.get(bubbleId) ?? bubbleId)
         }
 
         audio.onended = () => {
@@ -2435,6 +2455,7 @@ const DynamicVoiceChat = ({
           message: messageToPlay?.msg,
           isNarrated: false,
           id: id,
+          bubbleId: id,
         },
       ])
     } catch (error) {
@@ -2757,6 +2778,8 @@ const DynamicVoiceChat = ({
       return
     }
     stopAllAudio()
+    // The stopped audio never fires "ended": clear its active speaker icon here.
+    setHasOverRideId(null)
     clearCheckInPending()
     disconnectFromWebSocket()
     setSessionId(selectedSessionId)
