@@ -63,6 +63,8 @@ export const MIP_TAG_DISPLAY = {
   COMPLETED: { labelKey: "mipCompleted", color: "#7600a2", background: "#f5d0ff" },
   STORY_GENERATED: { labelKey: "mipStoryGenerated", color: "#2e7010", background: "#d3ffae" },
 }
+// The last state a MIP's tag reaches: once seen, it is never outdated.
+export const MIP_TAG_STORY_GENERATED = "STORY_GENERATED"
 
 /**
  * MIP check-ins sent when a chat opens (saathi-backend BE-05).

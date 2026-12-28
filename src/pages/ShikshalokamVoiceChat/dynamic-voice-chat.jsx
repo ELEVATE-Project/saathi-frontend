@@ -66,6 +66,7 @@ import {
   MIP_LATEST_MESSAGE_ID_KEY,
   MIP_REPORT_KEY,
   MIP_REPORT_UPDATE_KEY,
+  MIP_TAG_STORY_GENERATED,
   NEW_CHAT_CARRY_MAX_AGE_MS,
   NEW_CHAT_CARRY_STORAGE_KEY,
 } from "constants/dynamic-chat"
@@ -160,6 +161,9 @@ const DynamicVoiceChat = ({
   const [textMessage, setTextMessage] = useState("")
   const [downloadFileErrors, setDownloadFileErrors] = useState({})
   const [chatTitle, setChatTitle] = useState([])
+  // Chats whose loaded history carries the "Story Generated" tag (the report card). The sidebar list is loaded at the
+  // same time and can be answered before the backend has synced the report, so its tag may be the older one.
+  const [storyGeneratedSessions, setStoryGeneratedSessions] = useState(() => new Set())
   const [isSidebarLoading, setIsSidebarLoading] = useState(true)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [sidebarNextPageUrl, setSidebarNextPageUrl] = useState(null)
@@ -1282,6 +1286,11 @@ const DynamicVoiceChat = ({
       }
     }
     if (requireList && !Array.isArray(freshData?.results)) throw new Error("The chat history answer has no message list")
+    const hasStoryTag = freshData?.results?.some(row => {
+      const indicator = row?.other_params?.extra_content?.mip_indicator
+      return indicator?.session === sessionId && indicator.tag === MIP_TAG_STORY_GENERATED
+    })
+    if (hasStoryTag) setStoryGeneratedSessions(prev => (prev.has(sessionId) ? prev : new Set(prev).add(sessionId)))
     const sortedResult = quickSort(Array.isArray(freshData?.results) ? freshData.results : [], compareById)
     return sortedResult.map(chat => transformChatMessage(chat, introMessage)).filter(Boolean)
   }
@@ -2885,7 +2894,7 @@ const DynamicVoiceChat = ({
                   {chatTitle.map((item, index) => (
                     <SidebarSessionItem
                       key={index}
-                      item={item}
+                      item={storyGeneratedSessions.has(item.session) ? { ...item, mip_tag: MIP_TAG_STORY_GENERATED } : item}
                       isActive={item.session === sessionId}
                       onSelect={handleSessionSelect}
                     />
