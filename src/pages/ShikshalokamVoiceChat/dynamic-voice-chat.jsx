@@ -3008,8 +3008,13 @@ const DynamicVoiceChat = ({
                         setNotMute={setIsMute}
                         setSpeakerEnabled={setSpeakerEnabled}
                         chatId={chat?.updated_at}
-                      />
+                      >
+                        {chat?.source === CHAT_SOURCE.BOT && chat?.extra_content?.redirect?.mip_id ? (
+                          <MitraLink redirect={chat.extra_content.redirect} inBubble />
+                        ) : null}
+                      </ChatMessage>
                     </div>
+                    {chat?.source === CHAT_SOURCE.BOT && chat?.extra_content?.redirect?.mip_id ? <div data-mitra-notice /> : null}
                     {chat?.source === CHAT_SOURCE.BOT &&
                     chat?.extra_content?.action?.type === CHAT_ACTION_NEW_CHAT &&
                     isStreamingComplete &&
@@ -3100,9 +3105,6 @@ const DynamicVoiceChat = ({
                           </a>
                         )}
                       </div>
-                    ) : null}
-                    {chat?.source === CHAT_SOURCE.BOT && chat?.extra_content?.redirect?.mip_id ? (
-                      <MitraLink redirect={chat.extra_content.redirect} />
                     ) : null}
                     {chat?.source === CHAT_SOURCE.BOT && !chat?.extra_content?.redirect?.mip_id && chat?.extra_content?.[MIP_REPORT_KEY]?.mip_id ? (
                       <MitraLink redirect={{ mip_id: chat.extra_content[MIP_REPORT_KEY].mip_id, action: REDIRECT_ACTION.EDIT }} />
@@ -3418,7 +3420,7 @@ const DynamicVoiceChat = ({
 
 export default DynamicVoiceChat
 
-function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId }) {
+function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId, children }) {
   let sanitizedContent = DOMPurify.sanitize(message)
   return (
     <div className="div41">
@@ -3470,6 +3472,7 @@ function ChatMessage({ userType, message, name, recording, handleOnSpeaking, han
           ) : (
             <ReactMarkdown children={sanitizedContent} remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]} className="prose max-w-none" />
           )}
+          {children}
         </div>
       </div>
     </div>

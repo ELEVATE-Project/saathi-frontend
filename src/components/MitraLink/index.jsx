@@ -18,7 +18,7 @@ import {
 import ROUTES from "../../url"
 
 /**
- * MitraLink: the always-visible link under a bot message with `extra_content.redirect = {mip_id, provider, action}`
+ * MitraLink: the always-visible link inside (or, for the report card, under) a bot message with `extra_content.redirect = {mip_id, provider, action}`
  * (the celebratory report in Mitra). A tap shows a loader, asks the backend (V4) for a fresh Mitra URL and goes
  * there in the same tab. Failures show Retry and Copy link. The URL holds the user's login tokens: it lives only in
  * a local variable (or the last-resort copy field), is never stored and never logged.
@@ -105,6 +105,8 @@ const copyFreshLink = async (mipId, signal) => {
 
 const STYLES = {
   wrapper: { marginTop: "8px", marginLeft: "44px" },
+  wrapperInBubble: { marginTop: "4px" },
+  slot: { marginLeft: "44px" },
   icon: { fontSize: "14px" },
   notice: { margin: "6px 0 0", fontSize: "13px", color: "#3b3939", maxWidth: "420px" },
   noticeError: { margin: "6px 0 0", fontSize: "13px", color: "#dc2626", maxWidth: "420px" },
@@ -116,7 +118,7 @@ const STYLES = {
   loaderText: { margin: "12px 0 0", fontSize: "15px", color: "#3b3939" },
 }
 
-const MitraLink = ({ redirect }) => {
+const MitraLink = ({ redirect, inBubble = false }) => {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const busy = useSyncExternalStore(subscribeBusy, getRedirectBusy)
@@ -128,6 +130,8 @@ const MitraLink = ({ redirect }) => {
   const controllerRef = useRef(null)
   const manualFieldRef = useRef(null)
   const noticeRef = useRef(null)
+  const wrapperRef = useRef(null)
+  const [noticeSlot, setNoticeSlot] = useState(null)
   const mipId = redirect?.mip_id
 
   const releaseLock = () => {
@@ -158,6 +162,11 @@ const MitraLink = ({ redirect }) => {
       releaseLock()
     }
   }, [])
+
+  // Inside a bubble only the link stays there: the failure notice goes to the message's slot below the bubble.
+  useEffect(() => {
+    if (inBubble) setNoticeSlot(wrapperRef.current?.closest("li")?.querySelector("[data-mitra-notice]") ?? null)
+  }, [inBubble])
 
   useEffect(() => {
     if (manualUrl) manualFieldRef.current?.select()
@@ -246,42 +255,46 @@ const MitraLink = ({ redirect }) => {
   const locked = busy || copying
   const label = t(ACTION_LABEL_KEYS[redirect?.action] || ACTION_LABEL_KEYS[REDIRECT_ACTION.START])
 
+  const notice = (
+    <div ref={noticeRef} style={STYLES.noticeBox}>
+      {phase === MITRA_PHASE.NOT_AVAILABLE && (
+        <p role="status" style={STYLES.notice}>
+          {t("mitraNotAvailable")}
+        </p>
+      )}
+      {phase === MITRA_PHASE.ERROR && (
+        <div role="alert">
+          <p style={STYLES.noticeError}>{t("mitraUnavailable")}</p>
+          <div style={STYLES.actions}>
+            <button type="button" className="chat-message-action-btn" disabled={locked} onClick={() => start(MITRA_EVENT.RETRY)}>
+              {t("mitraRetry")}
+            </button>
+            <button type="button" className="chat-message-action-btn" disabled={locked} onClick={copyLink}>
+              {t("mitraCopyLink")}
+            </button>
+          </div>
+          {manualUrl ? (
+            <input
+              ref={manualFieldRef}
+              readOnly
+              value={manualUrl}
+              aria-label={t("mitraCopyLink")}
+              onFocus={(event) => event.target.select()}
+              style={STYLES.manualField}
+            />
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+
   return (
-    <div style={STYLES.wrapper}>
+    <div ref={wrapperRef} style={inBubble ? STYLES.wrapperInBubble : STYLES.wrapper}>
       <button type="button" className="chat-message-link-btn" disabled={locked} onClick={() => start(MITRA_EVENT.TAP)}>
         <FiExternalLink aria-hidden="true" style={STYLES.icon} />
         <span>{label}</span>
       </button>
-      <div ref={noticeRef} style={STYLES.noticeBox}>
-        {phase === MITRA_PHASE.NOT_AVAILABLE && (
-          <p role="status" style={STYLES.notice}>
-            {t("mitraNotAvailable")}
-          </p>
-        )}
-        {phase === MITRA_PHASE.ERROR && (
-          <div role="alert">
-            <p style={STYLES.noticeError}>{t("mitraUnavailable")}</p>
-            <div style={STYLES.actions}>
-              <button type="button" className="chat-message-action-btn" disabled={locked} onClick={() => start(MITRA_EVENT.RETRY)}>
-                {t("mitraRetry")}
-              </button>
-              <button type="button" className="chat-message-action-btn" disabled={locked} onClick={copyLink}>
-                {t("mitraCopyLink")}
-              </button>
-            </div>
-            {manualUrl ? (
-              <input
-                ref={manualFieldRef}
-                readOnly
-                value={manualUrl}
-                aria-label={t("mitraCopyLink")}
-                onFocus={(event) => event.target.select()}
-                style={STYLES.manualField}
-              />
-            ) : null}
-          </div>
-        )}
-      </div>
+      {noticeSlot ? createPortal(<div style={STYLES.slot}>{notice}</div>, noticeSlot) : notice}
       {phase === MITRA_PHASE.LOADING &&
         createPortal(
           <div
