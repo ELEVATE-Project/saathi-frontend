@@ -100,7 +100,20 @@ export const MIP_REPORT_UPDATE_KEY = "mip_report_update"
 // Before the card exists, the backend posts a plain status line ("your answers are saved", "your report is being
 // prepared"): `mip_report_status: {mip_id, line}` + `mip_ids`. A message of its own, with its own id.
 export const MIP_REPORT_STATUS_KEY = "mip_report_status"
+// The `line` of a status message while Mitra is still making the report (the other line, ANSWERS_SAVED, means the
+// leader left Mitra midway: nothing more comes by itself).
+export const MIP_REPORT_LINE_BEING_PREPARED = "BEING_PREPARED"
 export const MIP_CHECK_IN_KEY = "check_in"
+
+/**
+ * While Mitra is preparing a report, or right after a Back from Mitra on a cached page, the open chat asks the server
+ * for the report again after each of these delays (refreshReports in dynamic-voice-chat.jsx). Each history request makes
+ * the backend read Mitra, but at most once per MIP in 10 s (MIP_STORY_SYNC_THROTTLE_SECONDS), so a delay under 10 s would
+ * find nothing new. One attempt may take REPORT_REFRESH_ATTEMPT_TIMEOUT_MS: the backend reads a chat's MIPs one after the
+ * other (up to about 4 s each) and translates the report message in the same request.
+ */
+export const REPORT_REFRESH_ATTEMPT_TIMEOUT_MS = 20000
+export const REPORT_REFRESH_DELAYS_MS = [12000, 12000, 15000, 20000, 30000, 30000]
 
 /**
  * "Start a new chat" (saathi-backend suggest_new_chat): a bot message whose extra_content.action is

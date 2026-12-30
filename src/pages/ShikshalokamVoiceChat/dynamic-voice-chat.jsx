@@ -67,11 +67,14 @@ import {
   MIP_REPORT_KEY,
   MIP_REPORT_UPDATE_KEY,
   MIP_TAG_STORY_GENERATED,
+  REPORT_REFRESH_ATTEMPT_TIMEOUT_MS,
+  REPORT_REFRESH_DELAYS_MS,
   NEW_CHAT_CARRY_MAX_AGE_MS,
   NEW_CHAT_CARRY_STORAGE_KEY,
 } from "constants/dynamic-chat"
 import { isMobileVirtualKeyboard } from "services/utils"
 import { isHttpUrl, newestDbId, placeCheckIn, replaceChatMessages } from "utils/checkInOrder"
+import { REPORT_STATE, reportState } from "utils/reportState"
 
 // Check the server once, at once, for a check-in that was saved but never reached the page.
 const CHECK_IN_RECOVER_NOW = [0]
@@ -313,6 +316,8 @@ const DynamicVoiceChat = ({
   const fetchChatFromServerRef = useRef(null)
   // The chat load in flight for a session: { session, promise }. Concurrent loads share it (see fetchChatFromServer).
   const chatLoadInFlightRef = useRef({ session: null, promise: null })
+  // AbortController of the running report refresh (refreshReports), or null.
+  const reportRefreshRef = useRef(null)
   const recoverMissedCheckInRef = useRef(() => {})
   const handleCheckInFrameRef = useRef(() => {})
   const sessionIdRef = useRef(sessionId)
@@ -1263,7 +1268,7 @@ const DynamicVoiceChat = ({
   function fetchChatFromServer(requireList = false, signal) {
     // A load that can't be cancelled shares the one already running for this session. A page opens with
     // several of them at once, and the backend syncs the chat's report in only one of those requests
-    // (a 10 s cap per MIP): the slowest. If each had its own answer, the first to arrive (without the
+    // (at most one sync per MIP in 10 s): the slowest. If each had its own answer, the first to arrive (without the
     // new report card or "updated" line) would win and the chat would show it only after a reload.
     if (signal) return loadChatFromServer(requireList, signal)
     const running = chatLoadInFlightRef.current
@@ -1609,37 +1614,105 @@ const DynamicVoiceChat = ({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkInEligible, sessionId])
 
-  // Back from Mitra with this page restored from the browser's back/forward cache: no request was made, so the
-  // backend had nothing to sync the chat's report on. One-row history request (the backend syncs the chat's
-  // reports before it answers), then the messages are loaded again only if the server has a newer one (the
-  // report card or its "updated" line). Main chat only. Skipped while a reply streams, while the chat-open
-  // check-in check runs (it loads the chat itself) and while an earlier run of this is still going. A normal
-  // load or reload never fires it (`persisted` is false); a Back the browser reloads is a normal load.
+  /**
+   * Brings the chat's celebratory reports in while the chat stays open. Asks for one row (the backend syncs the reports
+   * before it answers) and loads the messages again if the server has a newer one, after each of
+   * REPORT_REFRESH_DELAYS_MS: to the end of them while Mitra is preparing a report, else at most twice (Mitra may have
+   * been slow or down). `askNow`: ask at once as well (back from Mitra on a cached page, where nothing was requested).
+   * An attempt is skipped while a reply streams, the chat-open check-in check runs, or offline. Ends for good when the
+   * leader sends a message (the chat in use is left alone), or `signal` is aborted (another chat, page left).
+   */
+  async function refreshReports(session, signal, askNow) {
+    const chatMessages = () => getChatHistory().filter(msg => msgBelongsToFlow(msg, storageFlow))
+    const sentCount = () => chatMessages().filter(msg => msg?.source === CHAT_SOURCE.USER).length
+    const sinceId = newestDbId(chatMessages())
+    let sentBefore = sentCount()
+    const isOver = () => signal.aborted || sessionIdRef.current !== session || sentCount() !== sentBefore
+    let attempts = 0
+    // The last answer failed, came too late or was not shown: load the messages without comparing ids first, because a
+    // newer message (a check-in) can be on screen by now and hide that a card before it is missing.
+    let mustReload = false
+    for (const delay of askNow ? [0, ...REPORT_REFRESH_DELAYS_MS] : REPORT_REFRESH_DELAYS_MS) {
+      if (delay) {
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, delay)
+          signal.addEventListener("abort", () => { clearTimeout(timer); resolve() }, { once: true })
+        })
+      }
+      if (isOver()) return
+      if (streamingBotMessageRef.current || checkInHoldRef.current || !navigator.onLine) continue
+      const attempt = new AbortController()
+      const cancel = () => attempt.abort()
+      signal.addEventListener("abort", cancel, { once: true })
+      const timer = setTimeout(cancel, REPORT_REFRESH_ATTEMPT_TIMEOUT_MS)
+      try {
+        let isNewer = mustReload
+        if (!isNewer) {
+          const latestId = (await getChatsFromDB(session, { limit: 1 }, attempt.signal))?.[MIP_LATEST_MESSAGE_ID_KEY]
+          isNewer = !!latestId && latestId > newestDbId(chatMessages())
+        }
+        if (isOver()) return
+        if (isNewer) {
+          mustReload = !(await reloadChatFromServer(attempt.signal))
+          // The server's messages are shown: they can include one the leader sent elsewhere, which isn't a new send here.
+          if (!mustReload) sentBefore = sentCount()
+        }
+      } catch (error) {
+        if (error?.response?.status === 401) return
+        mustReload = true
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", cancel)
+      }
+      if (isOver()) return
+      attempts += 1
+      const state = reportState(chatMessages(), sinceId)
+      if (mustReload || state === REPORT_STATE.PREPARING) continue
+      if (state !== REPORT_STATE.OPEN || attempts > 1) return
+    }
+  }
+
+  // One refresh at a time: a new one replaces the one before it.
+  const startReportRefresh = (session, askNow) => {
+    reportRefreshRef.current?.abort()
+    const run = new AbortController()
+    reportRefreshRef.current = run
+    refreshReports(session, run.signal, askNow).finally(() => {
+      if (reportRefreshRef.current === run) reportRefreshRef.current = null
+    })
+  }
+
+  // Back from Mitra on a page restored from the browser's cache (`persisted`; a normal load or reload never has it).
+  // Main chat only. Leaving the page or the chat ends the refresh, so no request is open while the page is cached.
   useEffect(() => {
     if (isPopupMode) return undefined
-    const controller = new AbortController()
-    let running = false
-    const onPageShow = async event => {
-      const session = sessionIdRef.current
-      if (!event.persisted || running || !session || streamingBotMessageRef.current || checkInHoldRef.current) return
-      running = true
-      try {
-        const hint = await probeCheckIn(session)
-        if (controller.signal.aborted || sessionIdRef.current !== session) return
-        if (hint?.latestId && hint.latestId > newestDbId(getChatHistory(), msg => msgBelongsToFlow(msg, storageFlow))) {
-          await reloadChatFromServer(controller.signal)
-        }
-      } finally {
-        running = false
-      }
+    const stop = () => {
+      reportRefreshRef.current?.abort()
+      reportRefreshRef.current = null
+    }
+    const onPageShow = event => {
+      if (event.persisted && sessionIdRef.current) startReportRefresh(sessionIdRef.current, true)
     }
     window.addEventListener("pageshow", onPageShow)
+    window.addEventListener("pagehide", stop)
     return () => {
-      controller.abort()
+      stop()
       window.removeEventListener("pageshow", onPageShow)
+      window.removeEventListener("pagehide", stop)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPopupMode, sessionId, storageFlow, accessToken])
+
+  // The chat was loaded (opened, reloaded, switched to) while Mitra is still preparing its report: ask again later. The
+  // load itself has just asked. Not when a refresh is running already: it brought the "being prepared" line itself.
+  const isReportPreparing = useMemo(
+    () => !isPopupMode && reportState(filteredChatHistory) === REPORT_STATE.PREPARING,
+    [isPopupMode, filteredChatHistory]
+  )
+  useEffect(() => {
+    if (isReportPreparing && sessionId && !reportRefreshRef.current) startReportRefresh(sessionId, false)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReportPreparing, sessionId, storageFlow, accessToken])
 
   /**
    * Handles chat session button clicks from sidebar
