@@ -15,6 +15,7 @@ import Header from "../../components/Header"
 import LanguageSelectionGrid from "../../components/LanguageSelectionGrid"
 import LoadingSpinner from "../../components/LoadingSpinner"
 import ROUTES from "../../url"
+import { URL_PARAMS } from "../../constants/urls"
 import { LANDING_PAGE_TEXT } from "constants/common"
 import { useUserDataLocalStore } from "store"
 import { readElevateProfileApi } from "api/endpoints/user"
@@ -223,7 +224,7 @@ function CommonHomePage() {
 
     // Step 2: Append URL-encoded target URL as redirectUrl param to LOGIN_REDIRECT_URL
     const finalLoginUrl = new URL(loginRedirectUrl)
-    finalLoginUrl.searchParams.set("redirectUrl", targetUrl.toString())
+    finalLoginUrl.searchParams.set(URL_PARAMS.REDIRECT_URL, targetUrl.toString())
 
     // Step 3: Redirect the user
     window.location.href = finalLoginUrl.toString()

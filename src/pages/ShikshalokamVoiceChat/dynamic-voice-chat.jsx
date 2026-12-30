@@ -1,6 +1,6 @@
 import "../../style.css"
 import "./shikshaChatStyle.css"
-import { API_ENDPOINTS } from "../../constants/urls"
+import { API_ENDPOINTS, URL_PARAMS } from "../../constants/urls"
 import { BiLoader } from "react-icons/bi"
 import { clearFromStorage, handleS3Upload } from "../../services/storage_service"
 import { updateUserProfileApi } from "api/endpoints/user"
@@ -2560,6 +2560,19 @@ const DynamicVoiceChat = ({
 
   const handleOpenProfileModal = async () => {
     if (checkIsOffline()) return
+
+    const updateProfileRedirectUrl = env.UPDATE_PROFILE_REDIRECT_URL()
+    if (updateProfileRedirectUrl) {
+      const finalUpdateProfileUrl = new URL(updateProfileRedirectUrl)
+      finalUpdateProfileUrl.searchParams.set(URL_PARAMS.REDIRECT_URL, window.location.href)
+      const token = _userData?.access_token || accessToken
+      if (token) {
+        finalUpdateProfileUrl.searchParams.set(URL_PARAMS.ACCESS_TOKEN, token)
+      }
+      window.location.href = finalUpdateProfileUrl.toString()
+      return
+    }
+
     setShowProfileModal(true)
     // Reuse profileApiData already fetched during validateToken/validateSession to avoid duplicate API calls
     if (!profileApiData) {

@@ -24,4 +24,5 @@ export const URL_PARAMS = {
   SESSION_ID: "sessionId",
   LANGUAGE: "language",
   RE_ROUTE_URL: "rerouteUrl",
+  REDIRECT_URL: "redirectUrl",
 }
