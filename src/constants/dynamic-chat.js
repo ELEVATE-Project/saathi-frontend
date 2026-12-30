@@ -63,6 +63,8 @@ export const MIP_TAG_DISPLAY = {
   COMPLETED: { labelKey: "mipCompleted", color: "#7600a2", background: "#f5d0ff" },
   STORY_GENERATED: { labelKey: "mipStoryGenerated", color: "#2e7010", background: "#d3ffae" },
 }
+// The last state a MIP's tag reaches: once seen, it is never outdated.
+export const MIP_TAG_STORY_GENERATED = "STORY_GENERATED"
 
 /**
  * MIP check-ins sent when a chat opens (saathi-backend BE-05).
@@ -86,6 +88,32 @@ export const MIP_CHECK_IN_PROBE_TIMEOUT_MS = 3000
 // (a second tab, or this page reloaded during the wait) and saves it a few seconds later: the chat
 // checks again after these delays and loads it.
 export const MIP_CHECK_IN_RECOVERY_DELAYS_MS = [4000, 12000]
+
+/**
+ * The celebratory report (Mitra) in the chat (saathi-backend story_sync, V5). The report card is the bot row
+ * whose extra_content has `mip_report: {mip_id}` next to `download` and `mip_ids`; one per MIP, changed in place
+ * when the report is edited, followed by an "updated" line that repeats the downloads (`mip_report_update`).
+ */
+export const MIP_REPORT_KEY = "mip_report"
+// The "report updated" line after the card repeats the new downloads: `mip_report_update: {mip_id}` + `download`.
+export const MIP_REPORT_UPDATE_KEY = "mip_report_update"
+// Before the card exists, the backend posts a plain status line ("your answers are saved", "your report is being
+// prepared"): `mip_report_status: {mip_id, line}` + `mip_ids`. A message of its own, with its own id.
+export const MIP_REPORT_STATUS_KEY = "mip_report_status"
+// The `line` of a status message while Mitra is still making the report (the other line, ANSWERS_SAVED, means the
+// leader left Mitra midway: nothing more comes by itself).
+export const MIP_REPORT_LINE_BEING_PREPARED = "BEING_PREPARED"
+export const MIP_CHECK_IN_KEY = "check_in"
+
+/**
+ * While Mitra is preparing a report, or right after a Back from Mitra on a cached page, the open chat asks the server
+ * for the report again after each of these delays (refreshReports in dynamic-voice-chat.jsx). Each history request makes
+ * the backend read Mitra, but at most once per MIP in 10 s (MIP_STORY_SYNC_THROTTLE_SECONDS), so a delay under 10 s would
+ * find nothing new. One attempt may take REPORT_REFRESH_ATTEMPT_TIMEOUT_MS: the backend reads a chat's MIPs one after the
+ * other (up to about 4 s each) and translates the report message in the same request.
+ */
+export const REPORT_REFRESH_ATTEMPT_TIMEOUT_MS = 20000
+export const REPORT_REFRESH_DELAYS_MS = [12000, 12000, 15000, 20000, 30000, 30000]
 
 /**
  * "Start a new chat" (saathi-backend suggest_new_chat): a bot message whose extra_content.action is

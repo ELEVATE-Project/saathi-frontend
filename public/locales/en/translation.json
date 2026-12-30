@@ -4,6 +4,7 @@
     "denyButton": "No",
     "downloadLoader": "Downloading please wait...",
     "downloadFileError": "Couldn't download your file. Please try again.",
+    "downloadOpenInNewTab": "Open it in a new tab",
     "homepageHeading": "Welcome!",
     "homepageList": "I'm Saathi, your school improvement companion.",
     "homepageList1": "Share a challenge you're facing or ask me anything about education —",
@@ -76,5 +77,14 @@
     "sources": "Sources",
     "close": "Close",
     "noSources": "No sources available.",
-    "pleaseFillRequiredFields": "Please fill all required fields."
+    "pleaseFillRequiredFields": "Please fill all required fields.",
+    "mitraLinkStart": "Create my celebratory report",
+    "mitraLinkContinue": "Continue my celebratory report",
+    "mitraLinkEdit": "Make changes to my celebratory report",
+    "mitraLoader": "Taking you to Mitra to create your celebratory report…",
+    "mitraUnavailable": "We couldn't reach Mitra right now. Please try again, or copy the link to open it later.",
+    "mitraNotAvailable": "This report isn't available for this MIP.",
+    "mitraRetry": "Retry",
+    "mitraCopyLink": "Copy link",
+    "mitraLinkCopied": "Link copied"
 }
