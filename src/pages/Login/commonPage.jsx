@@ -3,8 +3,10 @@ import "../../components/custom-style.css"
 import "../../index.css"
 import "./commonPageStyle.css"
 import { useEffect, useState, useCallback } from "react"
+import { FiGlobe, FiChevronDown } from "react-icons/fi"
 import env from "../../utils/env"
 import { useLanguage } from "../../hooks/useLanguage"
+import { useFlowLanguages } from "../../hooks/useFlowLanguages"
 import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useSiteDataLocalStore, useSiteDataSessionStore, useUserDataLocalStore } from "store"
@@ -22,6 +24,7 @@ function CommonHomePage() {
   const navigate = useNavigate()
   const { t } = useTranslation()
   useLanguage()
+  const { availableLanguages } = useFlowLanguages()
   const sessionLanguage = useSiteDataSessionStore(state => state.chatLanguage)
   const accessToken = useUserDataLocalStore(state => state.access_token)
   const setPreviousUrl = useSiteStorage()(state => state.setPreviousUrl)
@@ -31,6 +34,12 @@ function CommonHomePage() {
 
   const chatLanguage = sessionLanguage
   const isTokenValidating = !!accessToken && validatedToken !== accessToken
+  const isLanguageSelectionVisible = !isTokenValidating && !(!accessToken && languageForLogin)
+
+  useEffect(() => {
+    if (!isLanguageSelectionVisible) return
+    window.history.pushState(window.history.state, "", window.location.href)
+  }, [isLanguageSelectionVisible])
 
   useEffect(() => {
     const handlePageShow = event => {
@@ -96,6 +105,13 @@ function CommonHomePage() {
     setLanguageForLogin(selectedLanguage)
   }, [accessToken, isTokenValidating, setPreviousUrl, navigate])
 
+  const handleLoginLanguageChange = useCallback(event => {
+    const selectedLanguage = event.target.value
+    setLanguageForLogin(selectedLanguage)
+    useSiteDataSessionStore.getState().setChatLanguage(selectedLanguage)
+    useSiteDataSessionStore.getState().setHasSelectedLanguage(true)
+  }, [])
+
   const handleLogin = useCallback(() => {
     if (!languageForLogin) return
     const loginRedirectUrl = env.LOGIN_REDIRECT_URL()
@@ -120,23 +136,45 @@ function CommonHomePage() {
   }
 
   if (!accessToken && languageForLogin) {
+    const renderLanguageDropdown = (wrapperClassName = "") => (
+      <div className={`relative flex items-center ${wrapperClassName}`}>
+        <FiGlobe className="w-5 h-5 text-[#572E91] pointer-events-none absolute left-3.5" />
+        <select
+          aria-label={t("languageQuestion")}
+          value={languageForLogin}
+          onChange={handleLoginLanguageChange}
+          className="appearance-none pl-11 pr-10 py-2.5 text-base font-medium bg-white/90 backdrop-blur-sm text-slate-700 border border-slate-200 rounded-full shadow-sm hover:border-[#572E91]/40 focus:outline-none focus:ring-2 focus:ring-[#572E91]/20 focus:border-[#572E91] cursor-pointer transition-colors"
+        >
+          {availableLanguages.map(lang => (
+            <option key={lang.value} value={lang.value}>
+              {lang.label}
+            </option>
+          ))}
+        </select>
+        <FiChevronDown className="w-5 h-5 text-slate-500 pointer-events-none absolute right-3.5" />
+      </div>
+    )
+
+    const loginButton = (
+      <button type="button" className="w-64 px-5 py-3 text-white rounded-md" style={{ backgroundColor: "#572E91" }} onClick={handleLogin}>
+        {t("landing_login_btn")}
+      </button>
+    )
+
     return (
       <>
         <Notification />
         <div className="sm:hidden flex flex-col" style={{ height: "100dvh" }}>
-          <Header />
+          <Header localized topRightAction={renderLanguageDropdown()} />
           <div className="bg-slate-50 flex flex-1 items-center justify-center">
-            <button type="button" className="w-64 px-5 py-3 text-white rounded-md" style={{ backgroundColor: "#572E91" }} onClick={handleLogin}>
-              {t("landing_login_btn")}
-            </button>
+            {loginButton}
           </div>
         </div>
-        <div className="hidden sm:grid sm:grid-cols-2" style={{ minHeight: "100dvh" }}>
-          <Header />
+        <div className="hidden sm:grid sm:grid-cols-2 relative" style={{ minHeight: "100dvh" }}>
+          {renderLanguageDropdown("!absolute top-6 right-6 z-10")}
+          <Header localized />
           <div className="bg-slate-50 flex items-center justify-center">
-            <button type="button" className="w-64 px-5 py-3 text-white rounded-md" style={{ backgroundColor: "#572E91" }} onClick={handleLogin}>
-              {t("landing_login_btn")}
-            </button>
+            {loginButton}
           </div>
         </div>
         <LoadingSpinner isVisible={isLoading} />
@@ -151,7 +189,7 @@ function CommonHomePage() {
       <div className="container max-w-full md mt-0 mx-auto grid md:grid-cols-2 px-0">
         <Header />
         <div className="w-full px-0">
-          <div className="bg-slate-50 sm:pt-6 sm:h-[100%] flex flex-col justify-center mt-0 w-full">
+          <div className="sm:bg-slate-50 sm:pt-6 sm:h-[100%] flex flex-col justify-center mt-0 w-full">
             <div className="flex justify-end mr-6 relative block sm:hidden"></div>
 
             <LanguageSelectionGrid onSelect={handleLanguageSelect} />
