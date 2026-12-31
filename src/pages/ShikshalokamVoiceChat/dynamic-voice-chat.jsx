@@ -2286,7 +2286,7 @@ const DynamicVoiceChat = ({
     setHasSelectedLanguage(false)
     navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
   }
-  
+
   // What a failed download leaves in downloadFileErrors: a report card (or its "updated" line) keeps the file's URL, so the error can
   // offer to open it in a new tab (the browser may refuse the in-page download); anything else just `true`.
   function downloadFailure(chat, url) {
@@ -3490,7 +3490,7 @@ const markdownComponents = {
   ),
 }
 
-function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId, children }) {
+function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId }) {
   let sanitizedContent = DOMPurify.sanitize(message)
   return (
     <div className="div41">
