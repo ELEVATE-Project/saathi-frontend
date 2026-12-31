@@ -1878,7 +1878,7 @@ const DynamicVoiceChat = ({
     }
 
     if (!window.history.state?.isCustom) {
-      window.history.replaceState({ isCustom: true }, "", window.location.href)
+      window.history.replaceState({ isCustom: true }, "", window.location.pathname)
     }
 
     window.addEventListener("popstate", handleBack)
@@ -3490,7 +3490,7 @@ const markdownComponents = {
   ),
 }
 
-function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId }) {
+function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId, children }) {
   let sanitizedContent = DOMPurify.sanitize(message)
   return (
     <div className="div41">
