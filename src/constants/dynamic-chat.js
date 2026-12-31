@@ -113,7 +113,7 @@ export const MIP_CHECK_IN_KEY = "check_in"
  * other (up to about 4 s each) and translates the report message in the same request.
  */
 export const REPORT_REFRESH_ATTEMPT_TIMEOUT_MS = 20000
-export const REPORT_REFRESH_DELAYS_MS = [12000, 12000, 15000, 20000, 30000, 30000]
+export const REPORT_REFRESH_DELAYS_MS = [12000, 20000, 30000]
 
 /**
  * "Start a new chat" (saathi-backend suggest_new_chat): a bot message whose extra_content.action is
