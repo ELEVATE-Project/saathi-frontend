@@ -13,6 +13,8 @@ import { FaMicrophone, FaRegStopCircle } from "react-icons/fa"
 import { FiDownload, FiLogOut, FiPlus } from "react-icons/fi"
 import UserProfileModal, { useProfileModalStore, setShowProfileModal } from "components/UserProfileModal"
 import MessageActionBar from "components/MessageActionBar"
+import MitraLink from "components/MitraLink"
+import { REDIRECT_ACTION } from "constants/mitraLink"
 import SourcesPanel from "components/SourcesPanel"
 import { PROFILE_FORM_SCHEMA, PROFILE_MODAL_CONFIG, extractUserProfileData } from "constants/profileForm"
 import { getChatSessionApi, getCompanyBotApi, fetchChatSessionPageApi } from "api/endpoints/chat"
@@ -62,11 +64,17 @@ import {
   MIP_CHECK_IN_RECOVERY_DELAYS_MS,
   MIP_CHECK_INS_DONE_EVENT,
   MIP_LATEST_MESSAGE_ID_KEY,
+  MIP_REPORT_KEY,
+  MIP_REPORT_UPDATE_KEY,
+  MIP_TAG_STORY_GENERATED,
+  REPORT_REFRESH_ATTEMPT_TIMEOUT_MS,
+  REPORT_REFRESH_DELAYS_MS,
   NEW_CHAT_CARRY_MAX_AGE_MS,
   NEW_CHAT_CARRY_STORAGE_KEY,
 } from "constants/dynamic-chat"
 import { isMobileVirtualKeyboard } from "services/utils"
-import { newestDbId, placeCheckIn, replaceChatMessages } from "utils/checkInOrder"
+import { isHttpUrl, newestDbId, placeCheckIn, replaceChatMessages } from "utils/checkInOrder"
+import { REPORT_STATE, reportState } from "utils/reportState"
 
 // Check the server once, at once, for a check-in that was saved but never reached the page.
 const CHECK_IN_RECOVER_NOW = [0]
@@ -155,6 +163,9 @@ const DynamicVoiceChat = ({
   const [textMessage, setTextMessage] = useState("")
   const [downloadFileErrors, setDownloadFileErrors] = useState({})
   const [chatTitle, setChatTitle] = useState([])
+  // Chats whose loaded history carries the "Story Generated" tag (the report card). The sidebar list is loaded at the
+  // same time and can be answered before the backend has synced the report, so its tag may be the older one.
+  const [storyGeneratedSessions, setStoryGeneratedSessions] = useState(() => new Set())
   const [isSidebarLoading, setIsSidebarLoading] = useState(true)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [sidebarNextPageUrl, setSidebarNextPageUrl] = useState(null)
@@ -301,6 +312,10 @@ const DynamicVoiceChat = ({
   const isSocketConnectedRef = useRef(false)
   const connectToWebSocketRef = useRef(() => {})
   const fetchChatFromServerRef = useRef(null)
+  // The chat load in flight for a session: { session, promise }. Concurrent loads share it (see fetchChatFromServer).
+  const chatLoadInFlightRef = useRef({ session: null, promise: null })
+  // AbortController of the running report refresh (refreshReports), or null.
+  const reportRefreshRef = useRef(null)
   const recoverMissedCheckInRef = useRef(() => {})
   const handleCheckInFrameRef = useRef(() => {})
   const sessionIdRef = useRef(sessionId)
@@ -417,10 +432,10 @@ const DynamicVoiceChat = ({
     if (flowOverride === env.PROFILE_FLOW_NAME()) {
       return env.PROFILE_BOT_ROUTE()
     }
-  
+
     return flowInfo?.bot_route
   }, [flowOverride, flowInfo?.bot_route])
-  
+
   const { data: companyBotData } = useQuery({
     queryKey: [API_ENDPOINTS.GET_COMPANY_BOT, companySlug, botRoute, languageToUse, accessToken],
     queryFn: () =>
@@ -438,7 +453,7 @@ const DynamicVoiceChat = ({
       sessionId
     ),
   })
-  
+
   const { data: introMessageData, isLoading: isIntroMessageLoading } = useQuery({
     queryKey: [API_ENDPOINTS.BOT_VERNACULAR, botRoute, languageToUse],
     queryFn: () =>
@@ -711,9 +726,9 @@ const DynamicVoiceChat = ({
         completeProfileExtraction()
         return
       }
-  
+
       const message = data["text"]
-  
+
       if (!message) return
 
       // A MIP check-in pushed when the chat opened: its own bubble in the backend's order, never
@@ -722,7 +737,7 @@ const DynamicVoiceChat = ({
         handleCheckInFrameRef.current(message)
         return
       }
-  
+
       if (message.source === "bot") {
         setIsStreamingComplete(false)
 
@@ -760,7 +775,7 @@ const DynamicVoiceChat = ({
       } else {
         setIsStreamingComplete(true)
       }
-  
+
       if (message.source === "user") {
         const chat_history = getChatHistory()
         const updated_chat_history = chat_history.map(chat => {
@@ -782,7 +797,7 @@ const DynamicVoiceChat = ({
           window.location.reload()
         }
       }
-  
+
       if (message.finish_reason === "stop" && message.source === "bot") {
         setStrandStep(message?.step)
         handleScrollToView()
@@ -1248,7 +1263,22 @@ const DynamicVoiceChat = ({
    * was opened meanwhile (the history in the store is the open chat's). `signal` cancels the request; a
    * cancelled one always throws and keeps no hint.
    */
-  async function fetchChatFromServer(requireList = false, signal) {
+  function fetchChatFromServer(requireList = false, signal) {
+    // A load that can't be cancelled shares the one already running for this session. A page opens with
+    // several of them at once, and the backend syncs the chat's report in only one of those requests
+    // (at most one sync per MIP in 10 s): the slowest. If each had its own answer, the first to arrive (without the
+    // new report card or "updated" line) would win and the chat would show it only after a reload.
+    if (signal) return loadChatFromServer(requireList, signal)
+    const running = chatLoadInFlightRef.current
+    if (running.promise && running.session === sessionId && running.requireList === requireList) return running.promise
+    const promise = loadChatFromServer(requireList).finally(() => {
+      if (chatLoadInFlightRef.current.promise === promise) chatLoadInFlightRef.current = { session: null, promise: null }
+    })
+    chatLoadInFlightRef.current = { session: sessionId, requireList, promise }
+    return promise
+  }
+
+  async function loadChatFromServer(requireList, signal) {
     const freshData = await getChatsFromDB(sessionId, {}, signal)
     if (signal?.aborted) throw new Error("The chat history request was cancelled")
     if (sessionIdRef.current === sessionId) {
@@ -1259,6 +1289,11 @@ const DynamicVoiceChat = ({
       }
     }
     if (requireList && !Array.isArray(freshData?.results)) throw new Error("The chat history answer has no message list")
+    const hasStoryTag = freshData?.results?.some(row => {
+      const indicator = row?.other_params?.extra_content?.mip_indicator
+      return indicator?.session === sessionId && indicator.tag === MIP_TAG_STORY_GENERATED
+    })
+    if (hasStoryTag) setStoryGeneratedSessions(prev => (prev.has(sessionId) ? prev : new Set(prev).add(sessionId)))
     const sortedResult = quickSort(Array.isArray(freshData?.results) ? freshData.results : [], compareById)
     return sortedResult.map(chat => transformChatMessage(chat, introMessage)).filter(Boolean)
   }
@@ -1576,6 +1611,106 @@ const DynamicVoiceChat = ({
     })()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkInEligible, sessionId])
+
+  /**
+   * Brings the chat's celebratory reports in while the chat stays open. Asks for one row (the backend syncs the reports
+   * before it answers) and loads the messages again if the server has a newer one, after each of
+   * REPORT_REFRESH_DELAYS_MS: to the end of them while Mitra is preparing a report, else at most twice (Mitra may have
+   * been slow or down). `askNow`: ask at once as well (back from Mitra on a cached page, where nothing was requested).
+   * An attempt is skipped while a reply streams, the chat-open check-in check runs, or offline. Ends for good when the
+   * leader sends a message (the chat in use is left alone), or `signal` is aborted (another chat, page left).
+   */
+  async function refreshReports(session, signal, askNow) {
+    const chatMessages = () => getChatHistory().filter(msg => msgBelongsToFlow(msg, storageFlow))
+    const sentCount = () => chatMessages().filter(msg => msg?.source === CHAT_SOURCE.USER).length
+    const sinceId = newestDbId(chatMessages())
+    let sentBefore = sentCount()
+    const isOver = () => signal.aborted || sessionIdRef.current !== session || sentCount() !== sentBefore
+    let attempts = 0
+    // The last answer failed, came too late or was not shown: load the messages without comparing ids first, because a
+    // newer message (a check-in) can be on screen by now and hide that a card before it is missing.
+    let mustReload = false
+    for (const delay of askNow ? [0, ...REPORT_REFRESH_DELAYS_MS] : REPORT_REFRESH_DELAYS_MS) {
+      if (delay) {
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, delay)
+          signal.addEventListener("abort", () => { clearTimeout(timer); resolve() }, { once: true })
+        })
+      }
+      if (isOver()) return
+      if (streamingBotMessageRef.current || checkInHoldRef.current || !navigator.onLine) continue
+      const attempt = new AbortController()
+      const cancel = () => attempt.abort()
+      signal.addEventListener("abort", cancel, { once: true })
+      const timer = setTimeout(cancel, REPORT_REFRESH_ATTEMPT_TIMEOUT_MS)
+      try {
+        let isNewer = mustReload
+        if (!isNewer) {
+          const latestId = (await getChatsFromDB(session, { limit: 1 }, attempt.signal))?.[MIP_LATEST_MESSAGE_ID_KEY]
+          isNewer = !!latestId && latestId > newestDbId(chatMessages())
+        }
+        if (isOver()) return
+        if (isNewer) {
+          mustReload = !(await reloadChatFromServer(attempt.signal))
+          // The server's messages are shown: they can include one the leader sent elsewhere, which isn't a new send here.
+          if (!mustReload) sentBefore = sentCount()
+        }
+      } catch (error) {
+        if (error?.response?.status === 401) return
+        mustReload = true
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", cancel)
+      }
+      if (isOver()) return
+      attempts += 1
+      const state = reportState(chatMessages(), sinceId)
+      if (mustReload || state === REPORT_STATE.PREPARING) continue
+      if (state !== REPORT_STATE.OPEN || attempts > 1) return
+    }
+  }
+
+  // One refresh at a time: a new one replaces the one before it.
+  const startReportRefresh = (session, askNow) => {
+    reportRefreshRef.current?.abort()
+    const run = new AbortController()
+    reportRefreshRef.current = run
+    refreshReports(session, run.signal, askNow).finally(() => {
+      if (reportRefreshRef.current === run) reportRefreshRef.current = null
+    })
+  }
+
+  // Back from Mitra on a page restored from the browser's cache (`persisted`; a normal load or reload never has it).
+  // Main chat only. Leaving the page or the chat ends the refresh, so no request is open while the page is cached.
+  useEffect(() => {
+    if (isPopupMode) return undefined
+    const stop = () => {
+      reportRefreshRef.current?.abort()
+      reportRefreshRef.current = null
+    }
+    const onPageShow = event => {
+      if (event.persisted && sessionIdRef.current) startReportRefresh(sessionIdRef.current, true)
+    }
+    window.addEventListener("pageshow", onPageShow)
+    window.addEventListener("pagehide", stop)
+    return () => {
+      stop()
+      window.removeEventListener("pageshow", onPageShow)
+      window.removeEventListener("pagehide", stop)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPopupMode, sessionId, storageFlow, accessToken])
+
+  // The chat was loaded (opened, reloaded, switched to) while Mitra is still preparing its report: ask again later. The
+  // load itself has just asked. Not when a refresh is running already: it brought the "being prepared" line itself.
+  const isReportPreparing = useMemo(
+    () => !isPopupMode && reportState(filteredChatHistory) === REPORT_STATE.PREPARING,
+    [isPopupMode, filteredChatHistory]
+  )
+  useEffect(() => {
+    if (isReportPreparing && sessionId && !reportRefreshRef.current) startReportRefresh(sessionId, false)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReportPreparing, sessionId, storageFlow, accessToken])
 
   /**
    * Handles chat session button clicks from sidebar
@@ -2144,6 +2279,19 @@ const DynamicVoiceChat = ({
     const minutes = Math.floor(secs / 60)
     const seconds = secs % 60
     return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+  }
+
+  const navigateBack = () => {
+    stopAllAudio()
+    setHasSelectedLanguage(false)
+    navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
+  }
+  
+  // What a failed download leaves in downloadFileErrors: a report card (or its "updated" line) keeps the file's URL, so the error can
+  // offer to open it in a new tab (the browser may refuse the in-page download); anything else just `true`.
+  function downloadFailure(chat, url) {
+    const report = chat?.extra_content?.[MIP_REPORT_KEY] || chat?.extra_content?.[MIP_REPORT_UPDATE_KEY]
+    return report && isHttpUrl(url) ? url : true
   }
 
   async function downloadFileFromUrl(url, fileName, onError) {
@@ -2803,7 +2951,7 @@ const DynamicVoiceChat = ({
                   {chatTitle.map((item, index) => (
                     <SidebarSessionItem
                       key={index}
-                      item={item}
+                      item={storyGeneratedSessions.has(item.session) ? { ...item, mip_tag: MIP_TAG_STORY_GENERATED } : item}
                       isActive={item.session === sessionId}
                       onSelect={handleSessionSelect}
                     />
@@ -2917,8 +3065,13 @@ const DynamicVoiceChat = ({
                         setNotMute={setIsMute}
                         setSpeakerEnabled={setSpeakerEnabled}
                         chatId={chat?.updated_at}
-                      />
+                      >
+                        {chat?.source === CHAT_SOURCE.BOT && chat?.extra_content?.redirect?.mip_id ? (
+                          <MitraLink redirect={chat.extra_content.redirect} inBubble />
+                        ) : null}
+                      </ChatMessage>
                     </div>
+                    {chat?.source === CHAT_SOURCE.BOT && chat?.extra_content?.redirect?.mip_id ? <div data-mitra-notice /> : null}
                     {chat?.source === CHAT_SOURCE.BOT &&
                     chat?.extra_content?.action?.type === CHAT_ACTION_NEW_CHAT &&
                     isStreamingComplete &&
@@ -2961,7 +3114,7 @@ const DynamicVoiceChat = ({
                                   chat.extra_content.download.pdf_url,
                                   chat.extra_content.download.file_name ? `${chat.extra_content.download.file_name}.pdf` : null,
                                   () => {
-                                    setDownloadFileErrors((prev) => ({ ...prev, [chat.updated_at]: true }))
+                                    setDownloadFileErrors((prev) => ({ ...prev, [chat.updated_at]: downloadFailure(chat, chat.extra_content.download.pdf_url) }))
                                   }
                                 )
                               }}
@@ -2984,7 +3137,7 @@ const DynamicVoiceChat = ({
                                   chat.extra_content.download.docx_url,
                                   chat.extra_content.download.file_name ? `${chat.extra_content.download.file_name}.docx` : null,
                                   () => {
-                                    setDownloadFileErrors((prev) => ({ ...prev, [chat.updated_at]: true }))
+                                    setDownloadFileErrors((prev) => ({ ...prev, [chat.updated_at]: downloadFailure(chat, chat.extra_content.download.docx_url) }))
                                   }
                                 )
                               }}
@@ -2998,7 +3151,20 @@ const DynamicVoiceChat = ({
                         {downloadFileErrors[chat.updated_at] && (
                           <p style={{ fontSize: "13px", color: "#dc2626", marginTop: "6px" }}>{t("downloadFileError")}</p>
                         )}
+                        {isHttpUrl(downloadFileErrors[chat.updated_at]) && (
+                          <a
+                            href={downloadFileErrors[chat.updated_at]}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ display: "inline-block", fontSize: "13px", color: "#2563EB", textDecoration: "underline", marginTop: "4px" }}
+                          >
+                            {t("downloadOpenInNewTab")}
+                          </a>
+                        )}
                       </div>
+                    ) : null}
+                    {chat?.source === CHAT_SOURCE.BOT && !chat?.extra_content?.redirect?.mip_id && chat?.extra_content?.[MIP_REPORT_KEY]?.mip_id ? (
+                      <MitraLink redirect={{ mip_id: chat.extra_content[MIP_REPORT_KEY].mip_id, action: REDIRECT_ACTION.EDIT }} />
                     ) : null}
                     {chat?.source === CHAT_SOURCE.BOT && isStreamingComplete && (
                       <MessageActionBar
@@ -3324,7 +3490,7 @@ const markdownComponents = {
   ),
 }
 
-function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId }) {
+function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId, children }) {
   let sanitizedContent = DOMPurify.sanitize(message)
   return (
     <div className="div41">
@@ -3382,6 +3548,7 @@ function ChatMessage({ userType, message, name, recording, handleOnSpeaking, han
                         components={markdownComponents}
             />
           )}
+          {children}
         </div>
       </div>
     </div>
