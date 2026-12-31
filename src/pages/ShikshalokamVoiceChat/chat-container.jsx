@@ -69,6 +69,12 @@ function ChatContainer() {
   const { t } = useTranslation()
 
   useEffect(() => {
+    if (window.location.search) {
+      navigate(-1)
+    }
+  }, [navigate])
+
+  useEffect(() => {
     if (import.meta.env.DEV) {
       console.log("[CHAT CONTAINER MOUNTED]", { pathname: window.location.pathname })
     }

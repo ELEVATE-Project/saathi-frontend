@@ -1,6 +1,6 @@
 import "../../style.css"
 import "./shikshaChatStyle.css"
-import { API_ENDPOINTS } from "../../constants/urls"
+import { API_ENDPOINTS, URL_PARAMS } from "../../constants/urls"
 import { BiLoader } from "react-icons/bi"
 import { clearFromStorage, handleS3Upload } from "../../services/storage_service"
 import { updateUserProfileApi } from "api/endpoints/user"
@@ -160,7 +160,6 @@ const DynamicVoiceChat = ({
   const [seconds, setSeconds] = useState(0)
   const [sentences, setSentences] = useState([])
   const [shouldFetchIntro, setShouldFetchIntro] = useState(false)
-  const [ssoNavigationTriggered, setSsoNavigationTriggered] = useState(false)
   const [textMessage, setTextMessage] = useState("")
   const [downloadFileErrors, setDownloadFileErrors] = useState({})
   const [chatTitle, setChatTitle] = useState([])
@@ -213,7 +212,6 @@ const DynamicVoiceChat = ({
   const storeSessionId = useChatStorage()(state => state.sessionId)
   const sessionId = sessionOverride || storeSessionId
   const setChatLanguage = useSiteDataSessionStore(state => state.setChatLanguage)
-  const setHasSelectedLanguage = useSiteDataSessionStore(state => state.setHasSelectedLanguage)
   const setStorageFlow = useChatStorage()(state => state.setFlow)
   const setStrandStep = useChatDataSessionStore(state => state.setStrandStep)
   const showHomepageStore = useChatStorage()(state => state.showHomepage)
@@ -434,10 +432,10 @@ const DynamicVoiceChat = ({
     if (flowOverride === env.PROFILE_FLOW_NAME()) {
       return env.PROFILE_BOT_ROUTE()
     }
-  
+
     return flowInfo?.bot_route
   }, [flowOverride, flowInfo?.bot_route])
-  
+
   const { data: companyBotData } = useQuery({
     queryKey: [API_ENDPOINTS.GET_COMPANY_BOT, companySlug, botRoute, languageToUse, accessToken],
     queryFn: () =>
@@ -455,7 +453,7 @@ const DynamicVoiceChat = ({
       sessionId
     ),
   })
-  
+
   const { data: introMessageData, isLoading: isIntroMessageLoading } = useQuery({
     queryKey: [API_ENDPOINTS.BOT_VERNACULAR, botRoute, languageToUse],
     queryFn: () =>
@@ -728,9 +726,9 @@ const DynamicVoiceChat = ({
         completeProfileExtraction()
         return
       }
-  
+
       const message = data["text"]
-  
+
       if (!message) return
 
       // A MIP check-in pushed when the chat opened: its own bubble in the backend's order, never
@@ -739,7 +737,7 @@ const DynamicVoiceChat = ({
         handleCheckInFrameRef.current(message)
         return
       }
-  
+
       if (message.source === "bot") {
         setIsStreamingComplete(false)
 
@@ -777,7 +775,7 @@ const DynamicVoiceChat = ({
       } else {
         setIsStreamingComplete(true)
       }
-  
+
       if (message.source === "user") {
         const chat_history = getChatHistory()
         const updated_chat_history = chat_history.map(chat => {
@@ -799,7 +797,7 @@ const DynamicVoiceChat = ({
           window.location.reload()
         }
       }
-  
+
       if (message.finish_reason === "stop" && message.source === "bot") {
         setStrandStep(message?.step)
         handleScrollToView()
@@ -1873,25 +1871,14 @@ const DynamicVoiceChat = ({
   useEffect(() => {
     if (isPopupMode) return
 
-    const currentFlow = storageFlow
     const handleBack = () => {
       if (isLogoutNavigationRef.current) return
-      if (currentFlow) {
-        if (ssoNavigationTriggered && accessToken) {
-          navigate(-2)
-        } else {
-          navigateBack()
-        }
-      } else {
-        setLanguage(languageList[0].value)
-        setChatLanguage(languageList[0].value)
-        stopAllAudio()
-        navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
-      }
+      stopAllAudio()
+      navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true, state: { showLanguageSelection: true } })
     }
 
     if (!window.history.state?.isCustom) {
-      window.history.replaceState({ isCustom: true }, "", window.location.href)
+      window.history.replaceState({ isCustom: true }, "", window.location.pathname)
     }
 
     window.addEventListener("popstate", handleBack)
@@ -1899,7 +1886,7 @@ const DynamicVoiceChat = ({
     return () => {
       window.removeEventListener("popstate", handleBack)
     }
-  }, [navigate, isPopupMode])
+  }, [navigate, isPopupMode, stopAllAudio])
 
   // ========================================================================
   // SECTION: Initial Configuration (Execution Order: 2 - On Mount & Specific Deps)
@@ -2702,6 +2689,19 @@ const DynamicVoiceChat = ({
 
   const handleOpenProfileModal = async () => {
     if (checkIsOffline()) return
+
+    const updateProfileRedirectUrl = env.UPDATE_PROFILE_REDIRECT_URL()
+    if (updateProfileRedirectUrl) {
+      const finalUpdateProfileUrl = new URL(updateProfileRedirectUrl)
+      finalUpdateProfileUrl.searchParams.set(URL_PARAMS.REDIRECT_URL, window.location.href)
+      const token = _userData?.access_token || accessToken
+      if (token) {
+        finalUpdateProfileUrl.searchParams.set(URL_PARAMS.ACCESS_TOKEN, token)
+      }
+      window.location.href = finalUpdateProfileUrl.toString()
+      return
+    }
+
     setShowProfileModal(true)
     // Reuse profileApiData already fetched during validateToken/validateSession to avoid duplicate API calls
     if (!profileApiData) {
@@ -2796,31 +2796,15 @@ const DynamicVoiceChat = ({
       }
 
     _userData = null // invalidate cache so next mount re-fetches fresh tokens from localStorage
-    // sessionStorage survives clearFromStorage (which only resets Zustand stores).
-    // Key is intentionally NOT removed — it must persist so that repeated login/logout
-    // cycles in the same tab always navigate back to the original first-home position.
-    // Deleting it caused window.history.length (which includes forward entries after
-    // backward navigation) to be captured as the new baseline, making stepsBack ≈ 0
-    // on the second logout.
-    const firstHomeHistoryLength = parseInt(sessionStorage.getItem("__first_home_history_length"), 10)
     clearFromStorage()
     isLogoutNavigationRef.current = true
-    if (Number.isFinite(firstHomeHistoryLength)) {
-      navigate(-(window.history.length - firstHomeHistoryLength))
-    } else {
-      navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
-    }
+    navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
     } catch (error) {
       if (error?.response?.status === 401) {
         _userData = null
-        const firstHomeHistoryLength = parseInt(sessionStorage.getItem("__first_home_history_length"), 10)
         clearFromStorage()
         isLogoutNavigationRef.current = true
-        if (Number.isFinite(firstHomeHistoryLength)) {
-          navigate(-(window.history.length - firstHomeHistoryLength))
-        } else {
-          navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
-        }
+        navigate(ROUTES.SHIKSHALOKAM_HOME_PAGE, { replace: true })
       } else {
         const message = error?.response?.data?.message || error?.message || String(error)
         showNotification({ message, type: "error" })
@@ -3493,6 +3477,19 @@ const DynamicVoiceChat = ({
 
 export default DynamicVoiceChat
 
+const markdownComponents = {
+  table: ({ node, ...props }) => (
+    <div
+      className="table-responsive-wrapper"
+      role="region"
+      aria-label="Scrollable table"
+      tabIndex={0}
+    >
+      <table {...props} />
+    </div>
+  ),
+}
+
 function ChatMessage({ userType, message, name, recording, handleOnSpeaking, handleOnStopSpeaking, isPlaying, botNameToDisplay, isStreamingComplete, setNotMute, setSpeakerEnabled, chat, staticMessage, chatId, children }) {
   let sanitizedContent = DOMPurify.sanitize(message)
   return (
@@ -3543,7 +3540,13 @@ function ChatMessage({ userType, message, name, recording, handleOnSpeaking, han
           {userType === CHAT_SOURCE.USER ? (
             <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{message}</span>
           ) : (
-            <ReactMarkdown children={sanitizedContent} remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]} className="prose max-w-none" />
+          <ReactMarkdown
+                        children={sanitizedContent}
+                        remarkPlugins={[remarkGfm]}
+                        rehypePlugins={[rehypeRaw]}
+                        className="prose max-w-none"
+                        components={markdownComponents}
+            />
           )}
           {children}
         </div>

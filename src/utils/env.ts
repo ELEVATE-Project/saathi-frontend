@@ -50,6 +50,7 @@ export const env = {
   // Login redirect configuration
   SAATHI_FE_URL: () => getEnv("REACT_APP_SAATHI_FE_URL", ""),
   LOGIN_REDIRECT_URL: () => getEnv("REACT_APP_LOGIN_REDIRECT_URL", ""),
+  UPDATE_PROFILE_REDIRECT_URL: () => getEnv("REACT_APP_UPDATE_PROFILE_REDIRECT_URL", ""),
   REDIRECT_URL_PATH: () => getEnv("REACT_APP_REDIRECT_URL_PATH", ""),
   FLOW_NAME: () => getEnv("REACT_APP_FLOW_NAME", ""),
   PROFILE_FLOW_NAME: () => getEnv("REACT_APP_PROFILE_FLOW_NAME", "saathi_profile"),
